@@ -7,10 +7,10 @@
 #include <math.h>
 
 int main(void) {
-    /* <site>の真値受信機と基準局、ある衛星(概ねの値) */
+    /* 汎用の受信機2点と衛星(概ねの値。動的範囲の実証が目的なので実位置は不要) */
     double rs[3] = { 15600000.0, 12800000.0, 17500000.0 };   /* 衛星ECEF ~2.6e7 */
-    double rr[3] = { <rovX>, <rovY>, <rovZ> }; /* rover真値 */
-    double rb[3] = { <baseX>, <baseY>, <baseZ> }; /* base */
+    double rr[3] = { -3700000.0, 2900000.0, 4300000.0 };     /* rover (~6.4e6) */
+    double rb[3] = { -3700400.0, 2899200.0, 4300600.0 };     /* base (基線~1km) */
 
     /* 倍精度の基準レンジ */
     double dsr=0, dbr=0;

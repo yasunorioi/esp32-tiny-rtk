@@ -15,15 +15,16 @@ static int fails = 0;
 
 int main(void) {
     printf("== geodesy 往復 ==\n");
-    /* 真値座標(<site>) ECEF -> LLH -> ECEF が戻るか */
-    double r0[3] = { <rovX>, <rovY>, <rovZ> };
-    double pos[3], r1[3];
+    /* 汎用の測地点 LLH -> ECEF -> LLH が戻るか(実位置非依存) */
+    double pos0[3] = { 35.0*D2R, 135.0*D2R, 100.0 };   /* lat,lon,h */
+    double r0[3], pos[3];
+    pos2ecef(pos0, r0);
     ecef2pos(r0, pos);
-    pos2ecef(pos, r1);
-    double de = sqrt((r0[0]-r1[0])*(r0[0]-r1[0]) + (r0[1]-r1[1])*(r0[1]-r1[1]) + (r0[2]-r1[2])*(r0[2]-r1[2]));
-    printf("  lat=%.6f lon=%.6f h=%.3f  往復誤差=%.2e m\n", pos[0]*R2D, pos[1]*R2D, pos[2], de);
-    CHECK(de < 1e-4, "ECEF<->LLH 往復 < 0.1mm");
-    CHECK(fabs(pos[0]*R2D - <lat>) < 0.01 && fabs(pos[1]*R2D - <lon>) < 0.01, "緯度経度が<site>");
+    double de = fabs(pos[0]-pos0[0])*RE_WGS84 + fabs(pos[1]-pos0[1])*RE_WGS84 + fabs(pos[2]-pos0[2]);
+    printf("  lat=%.6f lon=%.6f h=%.3f  往復誤差~=%.2e m\n", pos[0]*R2D, pos[1]*R2D, pos[2], de);
+    CHECK(de < 1e-4, "LLH<->ECEF 往復 < 0.1mm");
+    CHECK(fabs(pos[0]-pos0[0]) < 1e-9 && fabs(pos[1]-pos0[1]) < 1e-9 && fabs(pos[2]-pos0[2]) < 1e-3,
+          "緯度経度高さが一致");
 
     printf("== 行列 逆行列 ==\n");
     double A[9] = { 4,3,0, 3,4,-1, 0,-1,4 };
