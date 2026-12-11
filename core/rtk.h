@@ -21,8 +21,8 @@ typedef struct {
     int      initialized;
 
     /* --- EKF(時間相関フィルタ)状態 --- */
-    double   x[NX];          /* 状態: [rover xyz] + [SDアンビ B^s(cycle)] */
-    double   P[NX*NX];       /* 共分散 */
+    double   x[NX];          /* 状態: [rover xyz(絶対)] + [SDアンビ B^s(cycle)]。double必須 */
+    fp_t     P[NX*NX];       /* 共分散(混合精度: 既定float) */
     int      namb;           /* 現在のSDアンビ状態数 */
     int      ambsat[MAXAMB]; /* slot i の衛星(satno) */
     int      ambfrq[MAXAMB]; /* slot i の周波数band */

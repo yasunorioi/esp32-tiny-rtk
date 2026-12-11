@@ -10,6 +10,18 @@
 
 #include <stdint.h>
 
+/* ---- 混合精度の型 fp_t ----
+ * 【検証結果(2026-12-12)】EKF共分散/Kalman行列を float にすると FIX 0% に崩壊。
+ *   観測共分散 S=HPH^T+R の条件数が大きく(位相σ²1e-5 vs 符号σ²0.2、アンビ分散
+ *   初期900〜収束1e-4 で ~1e7-1e9)、float(7桁)では逆行列が破綻するため。
+ *   → 共分散は double 必須。既定 fp_t=double。-DRTK_FP_FLOAT で float(実験/反証用)。
+ *   メモリ削減は float ではなく次元削減(MAXAMB)とUD/平方根フィルタで行う。 */
+#ifdef RTK_FP_FLOAT
+typedef float  fp_t;
+#else
+typedef double fp_t;
+#endif
+
 /* ---- 物理/測地定数 ---- */
 #define CLIGHT      299792458.0            /* 光速 [m/s] */
 #define PI          3.1415926535897932
@@ -47,7 +59,10 @@
 
 /* EKF状態: [rover ECEF x,y,z] + [DD整数アンビギュイティ(フロート)] */
 #define NP          3                      /* 位置状態数 */
-#define MAXAMB      64                     /* DDアンビギュイティ最大数 */
+#ifndef MAXAMB
+#define MAXAMB      32                     /* SDアンビ状態最大数(実測max_nw~20に余裕)。静的bss~295KBで
+                                              ESP32内蔵RAMに収まる。良好な空では-DMAXAMB=40等に上げる */
+#endif
 #define NX          (NP+MAXAMB)            /* 状態ベクトル最大次元 */
 
 /* 解ステータス */

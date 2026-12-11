@@ -25,15 +25,47 @@
 #define INITVAR_AMB 900.0    /* SDアンビ初期分散 (30cycle)^2 */
 #define MR          (2*MAXAMB)
 
-/* ---- 作業バッファ(大。単スレッド前提の静的。ESP32では要削減=TODO) ---- */
-static double Hb[MR*NX], vb[MR], Rb[MR];
-static double Ht[NX*MR], PHt[NX*MR], Smat[MR*MR], Kk[NX*MR], HP[MR*NX], KHP[NX*NX], dxx[NX];
-static double invwork[MR*MR]; static int invidx[MR];
-static double Pn[NX*NX], xn[NX];
+/* ---- 作業バッファ(単スレッド前提の静的) ----
+ * EKF観測更新の行列は fp_t(既定float)=混合精度。差分残差/共分散/Jacobianは小さく
+ * floatで十分。幾何(rs_,ddrho)と状態xはdouble。SPP/FIXの位置再解はdoubleで別持ち。*/
+static fp_t Hb[MR*NX], vb[MR], Rb[MR];
+static fp_t Ht[NX*MR], PHt[NX*MR], Smat[MR*MR], Kk[NX*MR], HP[MR*NX], KHP[NX*NX], dxx[NX];
+static fp_t invwork[MR*MR]; static int invidx[MR];
+static fp_t Pn[NX*NX];
+static double xn[NX];
+static double Hs[MAXOBS*4], vs[MAXOBS], ws[MAXOBS];  /* SPP/FIX用(double) */
 static double aDD[MAXAMB], QDD[MAXAMB*MAXAMB], intDD[MAXAMB];
 static double ambwork[MAXAMB*MAXAMB + 2*MAXAMB];
 static double rs_[MAXSAT][3]; static double dts_[MAXSAT]; static int ok_[MAXSAT];
 static double rsb_[MAXSAT][3]; static double dtsb_[MAXSAT]; static int okb_[MAXSAT]; /* base時刻の衛星位置 */
+
+/* ---- fp_t 用の最小行列演算(混合精度のEKF更新に使用) ---- */
+static void fmat_tran(const fp_t *A, fp_t *C, int n, int m) {
+    for (int i=0;i<n;i++) for (int j=0;j<m;j++) C[j*n+i]=A[i*m+j];
+}
+static void fmat_mul(const fp_t *A, const fp_t *B, fp_t *C, int n, int m, int k) {
+    for (int i=0;i<n;i++) for (int j=0;j<k;j++) {
+        fp_t s=0; for (int l=0;l<m;l++) s+=A[i*m+l]*B[l*k+j]; C[i*k+j]=s;
+    }
+}
+/* ガウス・ジョルダン(部分ピボット) in-place逆行列。work[n*n],idx[n]。成功0 */
+static int fmat_inv(fp_t *A, int n, fp_t *work, int *idx) {
+    for (int i=0;i<n*n;i++) work[i]=0;
+    for (int i=0;i<n;i++){work[i*n+i]=1;idx[i]=i;}
+    for (int c=0;c<n;c++) {
+        int piv=c; fp_t big=fabs(A[c*n+c]);
+        for (int r=c+1;r<n;r++){fp_t v=fabs(A[r*n+c]); if(v>big){big=v;piv=r;}}
+        if (big < 1e-20) return -1;
+        if (piv!=c) for (int j=0;j<n;j++){fp_t t=A[c*n+j];A[c*n+j]=A[piv*n+j];A[piv*n+j]=t;
+                                          t=work[c*n+j];work[c*n+j]=work[piv*n+j];work[piv*n+j]=t;}
+        fp_t d=A[c*n+c];
+        for (int j=0;j<n;j++){A[c*n+j]/=d; work[c*n+j]/=d;}
+        for (int r=0;r<n;r++) if(r!=c){fp_t f=A[r*n+c]; if(f==0)continue;
+            for (int j=0;j<n;j++){A[r*n+j]-=f*A[c*n+j]; work[r*n+j]-=f*work[c*n+j];}}
+    }
+    for (int i=0;i<n*n;i++) A[i]=work[i];
+    return 0;
+}
 
 /* Sagnac補正込みの幾何距離。e[3]=受信機->衛星の単位視線。失敗で-1 */
 static double geodist(const double *rs, const double *rr, double *e) {
@@ -95,15 +127,15 @@ static int spp(const obs_t *o, const nav_t *nav, double rr[3]) {
             if (rng < 0.0) continue;
             double azel[2]; sat_azel(x, rs_[sat-1], azel);
             if (iter > 0 && azel[1] < 0.0) continue;
-            vb[R] = o->data[i].P[0] + CLIGHT*dts_[sat-1] - (rng + x[3]);
-            Hb[R*4+0]=-e[0]; Hb[R*4+1]=-e[1]; Hb[R*4+2]=-e[2]; Hb[R*4+3]=1.0;
+            vs[R] = o->data[i].P[0] + CLIGHT*dts_[sat-1] - (rng + x[3]);
+            Hs[R*4+0]=-e[0]; Hs[R*4+1]=-e[1]; Hs[R*4+2]=-e[2]; Hs[R*4+3]=1.0;
             double sel = sin(azel[1] > 0.05 ? azel[1] : 0.05);
-            Rb[R] = sel*sel/(10.0*10.0);
+            ws[R] = sel*sel/(10.0*10.0);
             R++;
         }
         if (R < 4) return 0;
         double dx[4];
-        if (solve_wls(Hb, vb, Rb, R, 4, dx) < 0) return 0;
+        if (solve_wls(Hs, vs, ws, R, 4, dx) < 0) return 0;
         for (int k = 0; k < 4; k++) x[k] += dx[k];
         nused = R;
         if (dx[0]*dx[0]+dx[1]*dx[1]+dx[2]*dx[2] < 1e-6) break;
@@ -134,19 +166,20 @@ static int slot_find(const rtk_t *rtk, int sat, int frq) {
     return -1;
 }
 
-/* EKF一括更新 x,P (nx) を観測 H(m×nx),v(m),R(m) で更新。成功0 */
-static int kalman(double *x, double *P, int nx,
-                  const double *H, const double *v, const double *R, int m) {
-    mat_tran(H, Ht, m, nx);               /* Ht nx×m */
-    mat_mul(P, Ht, PHt, nx, nx, m);       /* PHt nx×m */
-    mat_mul(H, PHt, Smat, m, nx, m);      /* S m×m */
+/* EKF一括更新。状態xはdouble、共分散P・観測H,v,Rはfp_t(混合精度)。成功0。
+ * 補正dx=K vは小さい量→double状態に加算(絶対位置の精度を保つ)。 */
+static int kalman(double *x, fp_t *P, int nx,
+                  const fp_t *H, const fp_t *v, const fp_t *R, int m) {
+    fmat_tran(H, Ht, m, nx);               /* Ht nx×m */
+    fmat_mul(P, Ht, PHt, nx, nx, m);       /* PHt nx×m */
+    fmat_mul(H, PHt, Smat, m, nx, m);      /* S m×m */
     for (int i = 0; i < m; i++) Smat[i*m+i] += R[i];
-    if (mat_inv(Smat, m, invwork, invidx) < 0) return -1;
-    mat_mul(PHt, Smat, Kk, nx, m, m);     /* K nx×m */
-    mat_mul(Kk, v, dxx, nx, m, 1);        /* dx nx */
-    for (int i = 0; i < nx; i++) x[i] += dxx[i];
-    mat_mul(H, P, HP, m, nx, nx);         /* HP m×nx */
-    mat_mul(Kk, HP, KHP, nx, m, nx);      /* KHP nx×nx */
+    if (fmat_inv(Smat, m, invwork, invidx) < 0) return -1;
+    fmat_mul(PHt, Smat, Kk, nx, m, m);     /* K nx×m */
+    fmat_mul(Kk, v, dxx, nx, m, 1);        /* dx nx */
+    for (int i = 0; i < nx; i++) x[i] += (double)dxx[i];
+    fmat_mul(H, P, HP, m, nx, nx);         /* HP m×nx */
+    fmat_mul(Kk, HP, KHP, nx, m, nx);      /* KHP nx×nx */
     for (int i = 0; i < nx*nx; i++) P[i] -= KHP[i];
     return 0;
 }
@@ -236,7 +269,7 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
         if ((rover->data[ir].LLI[f] & 1) || (base->data[ib].LLI[f] & 1)) continue;
         src[i] = j;
     }
-    mat_zero(Pn, nx, nx);
+    for (int i = 0; i < nx*nx; i++) Pn[i] = 0;
     /* pos */
     for (int k = 0; k < 3; k++) xn[k] = rr0[k];
     for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++)
@@ -270,8 +303,8 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
     for (int i = 0; i < nw; i++) if (src[i] >= 0) Pn[(3+i)*nx+(3+i)] += qa;
 
     /* 新状態を確定 */
-    mat_copy(rtk->x, xn, nx, 1);
-    mat_copy(rtk->P, Pn, nx, nx);
+    for (int i = 0; i < nx; i++) rtk->x[i] = xn[i];
+    for (int i = 0; i < nx*nx; i++) rtk->P[i] = Pn[i];
     rtk->namb = nw;
     for (int i = 0; i < nw; i++) { rtk->ambsat[i]=Wsat[i]; rtk->ambfrq[i]=Wfrq[i]; }
 
@@ -311,19 +344,19 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
         double ddrho = (rsr-rsb)-(rrr-rrb);
         double g[3] = { er[0]-es[0], er[1]-es[1], er[2]-es[2] };
         double sel = sin(dd[k].el>0.087?dd[k].el:0.087);
-        /* 位相 */
-        double *h = &Hb[m*nx]; for (int j=0;j<nx;j++) h[j]=0.0;
-        h[0]=g[0]; h[1]=g[1]; h[2]=g[2];
-        h[3+dd[k].ss]=dd[k].lam; h[3+dd[k].sr]=-dd[k].lam;
+        /* 位相 (残差vは差分後の小さい量なのでfloatで可。計算はdouble) */
+        fp_t *h = &Hb[m*nx]; for (int j=0;j<nx;j++) h[j]=0;
+        h[0]=(fp_t)g[0]; h[1]=(fp_t)g[1]; h[2]=(fp_t)g[2];
+        h[3+dd[k].ss]=(fp_t)dd[k].lam; h[3+dd[k].sr]=(fp_t)(-dd[k].lam);
         double hphase = ddrho + dd[k].lam*(rtk->x[3+dd[k].ss]-rtk->x[3+dd[k].sr]);
-        vb[m] = dd[k].lam*dd[k].ddPhi - hphase;
-        Rb[m] = opt->err_phase*opt->err_phase*2.0/(sel*sel);
+        vb[m] = (fp_t)(dd[k].lam*dd[k].ddPhi - hphase);
+        Rb[m] = (fp_t)(opt->err_phase*opt->err_phase*2.0/(sel*sel));
         m++;
         /* 符号 */
-        h = &Hb[m*nx]; for (int j=0;j<nx;j++) h[j]=0.0;
-        h[0]=g[0]; h[1]=g[1]; h[2]=g[2];
-        vb[m] = dd[k].ddP - ddrho;
-        Rb[m] = opt->err_code*opt->err_code*2.0/(sel*sel);
+        h = &Hb[m*nx]; for (int j=0;j<nx;j++) h[j]=0;
+        h[0]=(fp_t)g[0]; h[1]=(fp_t)g[1]; h[2]=(fp_t)g[2];
+        vb[m] = (fp_t)(dd[k].ddP - ddrho);
+        Rb[m] = (fp_t)(opt->err_code*opt->err_code*2.0/(sel*sel));
         m++;
     }
     if (kalman(rtk->x, rtk->P, nx, Hb, vb, Rb, m) == 0) {
@@ -352,12 +385,12 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
                 double rrb=grange(rsb_[dd[k].ref-1], rtk->rb);
                 double ddrho=(rsr-rsb)-(rrr-rrb);
                 double sel=sin(dd[k].el>0.087?dd[k].el:0.087);
-                double *h=&Hb[k*3]; h[0]=er[0]-es[0]; h[1]=er[1]-es[1]; h[2]=er[2]-es[2];
-                vb[k]=dd[k].lam*(dd[k].ddPhi - intDD[k]) - ddrho;
-                Rb[k]=sel*sel/(opt->err_phase*opt->err_phase*2.0);
+                double *h=&Hs[k*3]; h[0]=er[0]-es[0]; h[1]=er[1]-es[1]; h[2]=er[2]-es[2];
+                vs[k]=dd[k].lam*(dd[k].ddPhi - intDD[k]) - ddrho;
+                ws[k]=sel*sel/(opt->err_phase*opt->err_phase*2.0);
             }
             double dx[3];
-            if (solve_wls(Hb, vb, Rb, nDD, 3, dx) < 0) break;
+            if (solve_wls(Hs, vs, ws, nDD, 3, dx) < 0) break;
             for (int k = 0; k < 3; k++) xf[k] += dx[k];
             if (dx[0]*dx[0]+dx[1]*dx[1]+dx[2]*dx[2] < 1e-8) break;
         }

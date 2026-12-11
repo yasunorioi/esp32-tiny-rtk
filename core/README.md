@@ -39,10 +39,15 @@ GLONASS無し（基準局 <mount> に合わせ GPS/GAL/QZS/BDS、`-sys G,E,J,C` 
 - **単精度の限界(eval/prec_test.c)**: 絶対レンジ2e7mをfloat化すると誤差~0.7m(floatの刻みが2m)、
   SDも1.3m。位相~1e8cycleやGPS tow~5e5sもfloatで潰れる。ナイーブ全float版は水平RMS**718m・FIX0%**。
   ただし「**差分はdoubleで取り結果(小)だけfloat格納**」なら誤差11µm。
+- **【反証】EKF共分散をfloatにするとFIX 0%に崩壊**(同一アルゴで-DRTK_FP_FLOAT vs double)。
+  観測共分散 S=HPH^T+R の条件数が大(位相σ²1e-5/符号σ²0.2、アンビ分散900〜1e-4で~1e7-1e9)、
+  float(7桁)では逆行列が破綻。→**共分散はdouble必須。「floatで半減」は不可**。
+- **メモリ削減は次元(MAXAMB)で**(精度中立): bss = MAXAMB=64→1086KB / 40→445KB / **32→295KB**。
+  MAXAMB=32でもFIX率/精度は不変(max_nw実測~20)。32で**ESP32内蔵RAM(~320KB)に収まる**。
 
 ## 研究課題（TODO、ここが"超軽量"の肝）
-- **混合精度化**: 絶対量(ECEF/レンジ/位相/時刻)はdouble固定、差分残差・共分散・LAMBDAをfloat。
-  これで ~540KB に半減 + さらに MAXAMB/MR 縮小で内蔵RAMに収める。最後は固定小数も検討。
+- **さらなる軽量化**: UD/平方根フィルタ(数値安定で条件数耐性↑→将来のfloat化の道)、
+  MAXAMB/NFREQの運用値調整、LAMBDA探索の打ち切り、最終的に固定小数も検討。
 - **FIX率/信頼性向上**：部分アンビギュイティ解決、ratio閾値調整、フロート収束改善、
   サイクルスリップ検出の強化、DD観測の非対角共分散、FIX解のフィルタ還元(hold)。
 - 対流圏/電離層のモデル化（短基線では小）、BeiDou（時系統）・GLONASS対応。
