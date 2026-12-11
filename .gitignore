@@ -7,6 +7,7 @@ build/
 *.bin
 tests/test_core
 eval/eval_rtk
+eval/diag_dd
 # data (large RAW logs / 実行ログ)
 data/*.ubx
 data/*.obs

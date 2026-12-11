@@ -20,12 +20,13 @@ typedef struct {
     gtime_t  tprev;
     int      initialized;
 
-    /* --- 以下は将来のEKF(時間相関フィルタ)用に予約。第一段では未使用 --- */
-    double   x[NX];          /* 状態: [rover xyz] + [DDアンビ(cycle)] */
+    /* --- EKF(時間相関フィルタ)状態 --- */
+    double   x[NX];          /* 状態: [rover xyz] + [SDアンビ B^s(cycle)] */
     double   P[NX*NX];       /* 共分散 */
-    int      namb;           /* 現在のアンビ状態数 */
-    int      ambsat[MAXAMB];
-    int      ambfrq[MAXAMB];
+    int      namb;           /* 現在のSDアンビ状態数 */
+    int      ambsat[MAXAMB]; /* slot i の衛星(satno) */
+    int      ambfrq[MAXAMB]; /* slot i の周波数band */
+    int      refprev[4];     /* 前エポックの参照衛星(G,E,J,C) ヒステリシス用 */
 } rtk_t;
 
 rtkopt_t rtk_default_opt(void);

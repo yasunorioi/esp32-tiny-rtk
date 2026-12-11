@@ -219,7 +219,12 @@ int rinex_read_epoch(robs_t *o, obs_t *obs) {
         int any = 0;
         for (int f = 0; f < NFREQ; f++) {
             if (o->ci[si][f] >= 0) { d->P[f] = obs_field(line, len, o->ci[si][f]); if (d->P[f]!=0) any=1; }
-            if (o->li[si][f] >= 0) { d->L[f] = obs_field(line, len, o->li[si][f]); }
+            if (o->li[si][f] >= 0) {
+                d->L[f] = obs_field(line, len, o->li[si][f]);
+                /* LLI: 位相フィールドの15桁目(数値14桁の直後)。bit0=サイクルスリップ */
+                int off = 3 + 16*o->li[si][f] + 14;
+                if (off < len && line[off] >= '1' && line[off] <= '9') d->LLI[f] = (uint8_t)(line[off]-'0');
+            }
         }
         if (any) obs->n++;
     }

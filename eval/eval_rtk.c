@@ -45,6 +45,7 @@ int main(int argc, char **argv) {
 
     rtkopt_t opt = rtk_default_opt();
     opt.navsys = SYS_GPS | SYS_GAL | SYS_QZS;   /* 第一評価はBeiDou除外 */
+    if (getenv("RTK_STATIC")) { opt.proc_pos = 1e-3; opt.dynamic = 0; printf("[静的モード proc_pos=%.0e]\n", opt.proc_pos); }
     rtk_t rtk; rtk_init(&rtk, &opt, basepos);
 
     int nep=0, nfix=0, nflt=0, nsingle=0, nnone=0;
@@ -81,10 +82,9 @@ int main(int argc, char **argv) {
         else if (stat == SOLQ_SINGLE) { nsingle++; }
         else                          { nnone++; }
 
-        if (nep <= 5 || stat == SOLQ_FIX)  /* 冒頭と全FIXを表示(多すぎ防止で冒頭のみ詳細) */
-            if (nep <= 10)
-                printf("  ep%03d stat=%d ns=%2d ratio=%4.1f  E=%+.3f N=%+.3f U=%+.3f  H=%.3f V=%.3f\n",
-                       nep, stat, rtk.sol.ns, rtk.sol.ratio, enu[0], enu[1], enu[2], herr, verr);
+        if (nep <= 5 || nep%50 == 0)
+            printf("  ep%03d stat=%d ns=%2d ratio=%5.1f  E=%+.3f N=%+.3f U=%+.3f  H=%.3f V=%.3f\n",
+                   nep, stat, rtk.sol.ns, rtk.sol.ratio, enu[0], enu[1], enu[2], herr, verr);
     }
     rinex_close_obs(&rov); rinex_close_obs(&bas);
 
