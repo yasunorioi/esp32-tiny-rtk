@@ -25,3 +25,4 @@ __pycache__/
 .venv/
 # scratch
 tmp/
+eval/prec_test
