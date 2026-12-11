@@ -46,12 +46,15 @@ int main(int argc, char **argv) {
     rtkopt_t opt = rtk_default_opt();
     opt.navsys = SYS_GPS | SYS_GAL | SYS_QZS;   /* 第一評価はBeiDou除外 */
     if (getenv("RTK_STATIC")) { opt.proc_pos = 1e-3; opt.dynamic = 0; printf("[静的モード proc_pos=%.0e]\n", opt.proc_pos); }
+    if (getenv("RATIO_MIN")) { opt.ratio_min = atof(getenv("RATIO_MIN")); printf("[ratio_min=%.1f]\n", opt.ratio_min); }
     rtk_t rtk; rtk_init(&rtk, &opt, basepos);
 
     int nep=0, nfix=0, nflt=0, nsingle=0, nnone=0;
     double sumh2=0, sumv2=0, maxh=0, maxv=0;      /* FIXのENU誤差統計 */
     double fsumh2=0, fsumv2=0;                    /* FLOATのENU誤差統計 */
     int fixh_cnt=0;
+    int nfalse=0;                                 /* 偽FIX(FIXなのに水平>5cm) */
+    double fx=0, fy=0, fz=0, fx2=0, fy2=0, fz2=0; /* FIX解の自己散布(真値非依存) */
 
     obs_t rovobs;
     while (rinex_read_epoch(&rov, &rovobs)) {
@@ -77,6 +80,10 @@ int main(int argc, char **argv) {
             nfix++; sumh2 += herr*herr; sumv2 += verr*verr; fixh_cnt++;
             if (herr > maxh) maxh = herr;
             if (verr > maxv) maxv = verr;
+            if (herr > 0.05) nfalse++;            /* 偽FIX候補 */
+            /* 真値からの偏差(小さい値)で累積し桁落ちを回避 */
+            fx+=d[0]; fy+=d[1]; fz+=d[2];
+            fx2+=d[0]*d[0]; fy2+=d[1]*d[1]; fz2+=d[2]*d[2];
         }
         else if (stat == SOLQ_FLOAT)  { nflt++;  fsumh2+=herr*herr; fsumv2+=verr*verr; }
         else if (stat == SOLQ_SINGLE) { nsingle++; }
@@ -94,6 +101,11 @@ int main(int argc, char **argv) {
     if (fixh_cnt) {
         printf("FIX   : 水平RMS=%.3f m  鉛直RMS=%.3f m  水平最大=%.3f m  鉛直最大=%.3f m\n",
                sqrt(sumh2/fixh_cnt), sqrt(sumv2/fixh_cnt), maxh, maxv);
+        printf("FIX信頼: 偽FIX(水平>5cm)=%d/%d  ", nfalse, nfix);
+        /* FIX解の自己散布(静止設置なら真値非依存の整合性指標) */
+        double mx=fx/nfix, my=fy/nfix, mz=fz/nfix;
+        double sx=sqrt(fx2/nfix-mx*mx), sy=sqrt(fy2/nfix-my*my), sz=sqrt(fz2/nfix-mz*mz);
+        printf("自己散布3D-std=%.4f m (X%.4f Y%.4f Z%.4f)\n", sqrt(sx*sx+sy*sy+sz*sz), sx,sy,sz);
     }
     if (nflt) {
         printf("FLOAT : 水平RMS=%.3f m  鉛直RMS=%.3f m\n",

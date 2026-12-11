@@ -170,6 +170,9 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
     /* base観測の時刻で衛星位置を別途計算(rover/base間の秒端数ずれ対策。
      * これを怠るとDD位相に(DDレンジレート)×Δtの誤差=数cmが乗りfixできない) */
     compute_sats(base, nav, rsb_, dtsb_, okb_);
+#ifdef NO_TIME_SYNC
+    memcpy(rsb_, rs_, sizeof(rs_));   /* 敵対的検証用: 時刻同期を無効化(base=rover時刻) */
+#endif
 
     /* 線形化基準位置 rr0 */
     double rr0[3];
