@@ -1,0 +1,23 @@
+# build / toolchain
+.pio/
+build/
+*.o
+*.elf
+*.bin
+# data (large RAW logs / 実行ログ)
+data/*.ubx
+data/*.obs
+data/*.rtcm3
+data/*.nav
+data/*.pos
+data/*.log
+!data/.gitkeep
+
+# RTKLIB demo5 バイナリ（toolchainは共有しない・各自ビルド）
+tools/rtklib/bin/
+# python
+__pycache__/
+*.pyc
+.venv/
+# scratch
+tmp/
