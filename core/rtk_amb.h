@@ -1,7 +1,7 @@
-/* rtk_amb.h : 整数アンビギュイティ解決
+/* rtk_amb.h : 整数アンビギュイティ解決 (LAMBDA法)
  *
- * 第一段は「丸め法(integer rounding) + 簡易比検定」。これは弱いが骨格として動く。
- * 本命は LAMBDA(整数最小二乗) で、lambda() のインタフェースを用意し中身はTODO。
+ * LAMBDA (Teunissen): Q=L^T D L 分解→去相関(Z変換)→整数最小二乗探索で上位候補。
+ * amb_resolve() が lambda() を呼び、比検定値(第2/第1残差)を返す。
  */
 #ifndef RTK_AMB_H
 #define RTK_AMB_H
