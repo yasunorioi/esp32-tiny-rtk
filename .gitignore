@@ -2,8 +2,10 @@
 .pio/
 build/
 *.o
+*.a
 *.elf
 *.bin
+tests/test_core
 # data (large RAW logs / 実行ログ)
 data/*.ubx
 data/*.obs
