@@ -1,0 +1,103 @@
+/* eval_rtk.c : coreエンジンをRINEX実データで回し、RTKLIB真値と突き合わせる評価ドライバ
+ *
+ * 使い方:
+ *   eval_rtk <rover.obs> <base.obs> <nav> <truthX> <truthY> <truthZ> [baseX baseY baseZ]
+ * 真値はRTKLIB static解のFIX平均ECEF。base座標省略時はbase.obsのAPPROX POSITIONを使う。
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "../core/rtk_types.h"
+#include "../core/rtk_math.h"
+#include "../core/rtk.h"
+#include "rinex.h"
+
+static ephstore_t store;
+static obs_t base_epochs[400];
+static int   nbase = 0;
+
+int main(int argc, char **argv) {
+    if (argc < 7) {
+        fprintf(stderr, "usage: %s rover.obs base.obs nav truthX truthY truthZ [baseX baseY baseZ]\n", argv[0]);
+        return 2;
+    }
+    const char *rover_path = argv[1], *base_path = argv[2], *nav_path = argv[3];
+    double truth[3] = { atof(argv[4]), atof(argv[5]), atof(argv[6]) };
+
+    if (rinex_read_nav(nav_path, &store) < 0) { fprintf(stderr, "nav読込失敗\n"); return 1; }
+    printf("暦 %d 本読込\n", store.n);
+
+    robs_t rov, bas;
+    if (rinex_open_obs(rover_path, &rov) < 0) { fprintf(stderr, "rover.obs開けず\n"); return 1; }
+    if (rinex_open_obs(base_path, &bas) < 0) { fprintf(stderr, "base.obs開けず\n"); return 1; }
+
+    double basepos[3];
+    if (argc >= 10) { basepos[0]=atof(argv[7]); basepos[1]=atof(argv[8]); basepos[2]=atof(argv[9]); }
+    else { basepos[0]=bas.apprpos[0]; basepos[1]=bas.apprpos[1]; basepos[2]=bas.apprpos[2]; }
+    printf("base ECEF: %.4f %.4f %.4f\n", basepos[0], basepos[1], basepos[2]);
+
+    /* base全エポックをメモリへ */
+    while (nbase < 400 && rinex_read_epoch(&bas, &base_epochs[nbase])) nbase++;
+    printf("base %d エポック\n", nbase);
+
+    double tpos[3]; ecef2pos(truth, tpos);
+
+    rtkopt_t opt = rtk_default_opt();
+    opt.navsys = SYS_GPS | SYS_GAL | SYS_QZS;   /* 第一評価はBeiDou除外 */
+    rtk_t rtk; rtk_init(&rtk, &opt, basepos);
+
+    int nep=0, nfix=0, nflt=0, nsingle=0, nnone=0;
+    double sumh2=0, sumv2=0, maxh=0, maxv=0;      /* FIXのENU誤差統計 */
+    double fsumh2=0, fsumv2=0;                    /* FLOATのENU誤差統計 */
+    int fixh_cnt=0;
+
+    obs_t rovobs;
+    while (rinex_read_epoch(&rov, &rovobs)) {
+        /* 同時刻のbaseエポックを探す(±0.5s) */
+        int bi = -1;
+        for (int i = 0; i < nbase; i++) {
+            double dt = (base_epochs[i].time.week - rovobs.time.week)*604800.0
+                      + (base_epochs[i].time.tow - rovobs.time.tow);
+            if (fabs(dt) < 0.5) { bi = i; break; }
+        }
+        if (bi < 0) continue;
+        nep++;
+
+        nav_t nav; rinex_build_nav(&store, rovobs.time, &nav);
+        int stat = rtk_process(&rtk, &rovobs, &base_epochs[bi], &nav);
+
+        double d[3] = { rtk.sol.rr[0]-truth[0], rtk.sol.rr[1]-truth[1], rtk.sol.rr[2]-truth[2] };
+        double enu[3]; ecef2enu(tpos, d, enu);
+        double herr = sqrt(enu[0]*enu[0]+enu[1]*enu[1]);
+        double verr = fabs(enu[2]);
+
+        if (stat == SOLQ_FIX) {
+            nfix++; sumh2 += herr*herr; sumv2 += verr*verr; fixh_cnt++;
+            if (herr > maxh) maxh = herr;
+            if (verr > maxv) maxv = verr;
+        }
+        else if (stat == SOLQ_FLOAT)  { nflt++;  fsumh2+=herr*herr; fsumv2+=verr*verr; }
+        else if (stat == SOLQ_SINGLE) { nsingle++; }
+        else                          { nnone++; }
+
+        if (nep <= 5 || stat == SOLQ_FIX)  /* 冒頭と全FIXを表示(多すぎ防止で冒頭のみ詳細) */
+            if (nep <= 10)
+                printf("  ep%03d stat=%d ns=%2d ratio=%4.1f  E=%+.3f N=%+.3f U=%+.3f  H=%.3f V=%.3f\n",
+                       nep, stat, rtk.sol.ns, rtk.sol.ratio, enu[0], enu[1], enu[2], herr, verr);
+    }
+    rinex_close_obs(&rov); rinex_close_obs(&bas);
+
+    printf("\n==== 評価結果 (対RTKLIB真値) ====\n");
+    printf("エポック総数 %d : FIX %d (%.1f%%)  FLOAT %d  SINGLE %d  NONE %d\n",
+           nep, nfix, 100.0*nfix/(nep?nep:1), nflt, nsingle, nnone);
+    if (fixh_cnt) {
+        printf("FIX   : 水平RMS=%.3f m  鉛直RMS=%.3f m  水平最大=%.3f m  鉛直最大=%.3f m\n",
+               sqrt(sumh2/fixh_cnt), sqrt(sumv2/fixh_cnt), maxh, maxv);
+    }
+    if (nflt) {
+        printf("FLOAT : 水平RMS=%.3f m  鉛直RMS=%.3f m\n",
+               sqrt(fsumh2/nflt), sqrt(fsumv2/nflt));
+    }
+    return 0;
+}
