@@ -48,11 +48,12 @@
 #endif
 
 /* ---- 作業バッファ(単スレッド前提の静的) ----
- * EKF観測更新の行列は fp_t(既定float)=混合精度。差分残差/共分散/Jacobianは小さく
- * floatで十分。幾何(rs_,ddrho)と状態xはdouble。SPP/FIXの位置再解はdoubleで別持ち。*/
+ * EKF観測更新の行列は fp_t(既定double)。幾何(rs_,ddrho)と状態xはdouble。
+ * SPP/FIXの位置再解はdoubleで別持ち。逐次スカラ更新なのでm×m行列は持たない
+ * (Hb/vb/Rbに観測を積み、kalman()が1本ずつ処理)。 */
 static fp_t Hb[MR*NX], vb[MR], Rb[MR];
-static fp_t Ht[NX*MR], PHt[NX*MR], Smat[MR*MR], Kk[NX*MR], HP[MR*NX], KHP[NX*NX], dxx[NX];
-static fp_t invwork[MR*MR]; static int invidx[MR];
+static fp_t PhtCol[NX];      /* 逐次更新の P·hᵀ (1観測ぶん) */
+static double x0buf[NX];     /* 更新前状態のスナップショット(残差の走行補正用) */
 static fp_t Pn[NX*NX];
 static double xn[NX];
 static double Hs[MAXOBS*4], vs[MAXOBS], ws[MAXOBS];  /* SPP/FIX用(double) */
@@ -64,33 +65,6 @@ static double rs_[MAXSAT][3]; static double dts_[MAXSAT]; static int ok_[MAXSAT]
 static double rsb_[MAXSAT][3]; static double dtsb_[MAXSAT]; static int okb_[MAXSAT]; /* base時刻の衛星位置 */
 static uint8_t cs_slip[MAXSAT][NFREQ];   /* GF/MW検出の当該エポックのスリップフラグ */
 
-/* ---- fp_t 用の最小行列演算(混合精度のEKF更新に使用) ---- */
-static void fmat_tran(const fp_t *A, fp_t *C, int n, int m) {
-    for (int i=0;i<n;i++) for (int j=0;j<m;j++) C[j*n+i]=A[i*m+j];
-}
-static void fmat_mul(const fp_t *A, const fp_t *B, fp_t *C, int n, int m, int k) {
-    for (int i=0;i<n;i++) for (int j=0;j<k;j++) {
-        fp_t s=0; for (int l=0;l<m;l++) s+=A[i*m+l]*B[l*k+j]; C[i*k+j]=s;
-    }
-}
-/* ガウス・ジョルダン(部分ピボット) in-place逆行列。work[n*n],idx[n]。成功0 */
-static int fmat_inv(fp_t *A, int n, fp_t *work, int *idx) {
-    for (int i=0;i<n*n;i++) work[i]=0;
-    for (int i=0;i<n;i++){work[i*n+i]=1;idx[i]=i;}
-    for (int c=0;c<n;c++) {
-        int piv=c; fp_t big=fabs(A[c*n+c]);
-        for (int r=c+1;r<n;r++){fp_t v=fabs(A[r*n+c]); if(v>big){big=v;piv=r;}}
-        if (big < 1e-20) return -1;
-        if (piv!=c) for (int j=0;j<n;j++){fp_t t=A[c*n+j];A[c*n+j]=A[piv*n+j];A[piv*n+j]=t;
-                                          t=work[c*n+j];work[c*n+j]=work[piv*n+j];work[piv*n+j]=t;}
-        fp_t d=A[c*n+c];
-        for (int j=0;j<n;j++){A[c*n+j]/=d; work[c*n+j]/=d;}
-        for (int r=0;r<n;r++) if(r!=c){fp_t f=A[r*n+c]; if(f==0)continue;
-            for (int j=0;j<n;j++){A[r*n+j]-=f*A[c*n+j]; work[r*n+j]-=f*work[c*n+j];}}
-    }
-    for (int i=0;i<n*n;i++) A[i]=work[i];
-    return 0;
-}
 
 /* Sagnac補正込みの幾何距離。e[3]=受信機->衛星の単位視線。失敗で-1 */
 static double geodist(const double *rs, const double *rr, double *e) {
@@ -193,21 +167,33 @@ static int slot_find(const rtk_t *rtk, int sat, int frq) {
     return -1;
 }
 
-/* EKF一括更新。状態xはdouble、共分散P・観測H,v,Rはfp_t(混合精度)。成功0。
- * 補正dx=K vは小さい量→double状態に加算(絶対位置の精度を保つ)。 */
+/* EKF観測更新(逐次スカラ)。状態xはdouble、共分散P・観測H,v,Rはfp_t。成功0。
+ * 観測を1本ずつ処理: S_i=hPhᵀ+R_i(スカラ)で割るだけ=m×m逆行列を作らない。
+ * 対角R前提では一括更新と数学的に同値だが、条件数の悪いS⁻¹を回避しfloat耐性が高く、
+ * O(m³)とm×m作業行列(数十KB)が消える。
+ *   残差v[i]は更新前xでの予測残差なので、走行する現x向けに y=v[i]-h·(x-x0) で補正。 */
 static int kalman(double *x, fp_t *P, int nx,
                   const fp_t *H, const fp_t *v, const fp_t *R, int m) {
-    fmat_tran(H, Ht, m, nx);               /* Ht nx×m */
-    fmat_mul(P, Ht, PHt, nx, nx, m);       /* PHt nx×m */
-    fmat_mul(H, PHt, Smat, m, nx, m);      /* S m×m */
-    for (int i = 0; i < m; i++) Smat[i*m+i] += R[i];
-    if (fmat_inv(Smat, m, invwork, invidx) < 0) return -1;
-    fmat_mul(PHt, Smat, Kk, nx, m, m);     /* K nx×m */
-    fmat_mul(Kk, v, dxx, nx, m, 1);        /* dx nx */
-    for (int i = 0; i < nx; i++) x[i] += (double)dxx[i];
-    fmat_mul(H, P, HP, m, nx, nx);         /* HP m×nx */
-    fmat_mul(Kk, HP, KHP, nx, m, nx);      /* KHP nx×nx */
-    for (int i = 0; i < nx*nx; i++) P[i] -= KHP[i];
+    for (int a = 0; a < nx; a++) x0buf[a] = x[a];      /* 更新前スナップショット */
+    for (int i = 0; i < m; i++) {
+        const fp_t *h = &H[i*nx];
+        for (int a = 0; a < nx; a++) {                 /* PhtCol = P hᵀ */
+            fp_t s = 0; for (int b = 0; b < nx; b++) s += P[a*nx+b]*h[b];
+            PhtCol[a] = s;
+        }
+        fp_t sden = R[i];                              /* S_i = h Phᵀ + R_i (スカラ) */
+        for (int b = 0; b < nx; b++) sden += h[b]*PhtCol[b];
+        if (sden <= 0) return -1;                      /* 非正定 */
+        double adj = 0.0;                              /* 走行補正 y = v[i] - h·(x-x0) */
+        for (int b = 0; b < nx; b++) adj += (double)h[b]*(x[b]-x0buf[b]);
+        double y = (double)v[i] - adj;
+        fp_t invs = (fp_t)(1.0/sden);
+        for (int a = 0; a < nx; a++) x[a] += (double)(PhtCol[a]*invs)*y;   /* x += K y */
+        for (int a = 0; a < nx; a++) {                 /* P -= PhtCol PhtColᵀ / S_i */
+            fp_t ka = PhtCol[a]*invs;
+            for (int b = 0; b < nx; b++) P[a*nx+b] -= ka*PhtCol[b];
+        }
+    }
     return 0;
 }
 
