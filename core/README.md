@@ -26,7 +26,7 @@ Arduino/ESP-IDF 依存はゼロ。
 1. **SPP**：符号擬似距離の重み付き最小二乗で rover 概位置。
 2. **DD**：rover/base 共通衛星×周波数(最大3)、システム毎に最大仰角を参照衛星(ヒステリシス)。
 3. **EKF**：状態=`[rover ECEF]+[単一差分アンビ B^s(sat×freq)]`。アンビをエポック跨ぎ保持・
-   先鋭化（スリップはLLIで再初期化）。観測更新時に DD=B^s-B^ref を合成。
+   先鋭化（スリップは受信機LLI＋GF/MW独立検出で再初期化）。観測更新時に DD=B^s-B^ref を合成。
    ※rover/base の秒端数ずれ対策で base レンジは base 時刻の衛星位置で計算（怠るとFIX不能）。
 4. **部分アンビ解決(partial AR)**：全DDで比検定→通らなければ float分散最大のDDから1本ずつ
    落として再探索、通る最大部分集合をfix。疎なL5や偏った衛星が全体を道連れにするのを防ぐ。
@@ -40,18 +40,27 @@ Arduino/ESP-IDF 依存はゼロ。
 | NF=2 (L1/L2) | 95.1% | 4/14mm | 0 |
 | NF=3 (L1/L2/L5) | **96.4%** | 6/23mm | 0 |
 全構成cm級・偽FIX0。残り数%は取得直後の初期エポックで本質的にfix不能(収束前)。
-`NF`/`BDS`/`RTK_STATIC`/`INSTANT` env で周波数数・BeiDou・静的/瞬時を切替評価できる。
+`NF`/`BDS`/`RTK_STATIC`/`INSTANT`/`CSDET` env で周波数数・BeiDou・静的/瞬時・GF/MWスリップ検出を切替評価できる。
 
 ## 設計上の要点（実測で確定した制約）
 - **コード一致が肝**: ローバー(Septentrio)はL2 P(Y)=C2W中心、基準局(Trimble)はL2C=C2X中心。
   同一周波数でcivilコード(L2C/L5)を優先選択しないとDDが形成されずFIX率が落ちる(eval側で対応)。
 - **「球数ありゃいい」ではない**: 放送軌道/受信機間バイアスで残差が大きい衛星(BeiDou B1I等)を
   素朴に足すとfixを道連れに潰す。part ARで質の悪い分を切るのが効く。
+- **サイクルスリップ検出(GF/MW, 既定OFF)**: 受信機LLIは取りこぼすので、単一差分の geometry-free 位相
+  (GF=λ0·L0−λf·Lf) と Melbourne-Wübbena WLアンビ(MW)を衛星毎に追跡し一次差分で独立検出(`opt.slip_gfmw=1`,
+  eval は `CSDET=1`)。肝は**共通モード除去**: 基準局の一斉位相調整/電離層ドリフトは全衛星に同程度乗りDDで
+  相殺される(=実スリップではない)→エポック毎に全衛星の中央値を引き、残差がしきい(`THRES_GF`/`THRES_MW`,-D可)を
+  超えた衛星だけ再初期化。これを怠ると全衛星一斉誤検出でFIX率が半減(74%→48%)した。LLIが取りこぼす
+  再補足級スリップ(実測: MW残差>50cyc)を捕捉し偽FIXへの保険になるが、**静止実データでは比検定/残差検証と
+  役割が重複し効果は中立〜僅減(74.3%→73.0%, 偽FIX0は不変)なので既定OFF**。本命は3周波kinematic/瞬時fix
+  (下記EWL)での誤整数防止。
 - **時刻同期は致命的**: `-DNO_TIME_SYNC`(base時刻の衛星位置を使わない)で **FIX 0%**。
 - **EKF共分散はdouble必須**: floatにするとFIX 0%に崩壊(-DRTK_FP_FLOAT)。観測共分散S=HPH^T+Rの
   条件数が大(~1e7-1e9)でfloat(7桁)は逆行列破綻。軽量化はfloat化ではなく次元削減で。
-- **メモリ(ESP32)**: 静的bss ∝ MAXAMB²。MAXAMB=32で~295KB=内蔵RAM(~320KB)に収まる(2周波時)。
-  3周波+part ARでQsub/asub追加(+MAXAMB²)。3周波運用のMAXAMB/bss再測は要。`-DMAXAMB=`で調律。
+- **メモリ(ESP32)**: 静的bss ∝ MAXAMB²。MAXAMB=32で内蔵RAM(~320KB)に収まる(2周波時)。
+  3周波+part ARでQsub/asub追加(+MAXAMB²)。GF/MWスリップ検出の履歴(衛星×band)で+約17KB
+  (`rtk.o` bss 262KB・`sizeof(rtk_t)` 18KB)。3周波運用のMAXAMB/bss再測は要。`-DMAXAMB=`で調律。
 
 ## ロードマップ（研究課題）
 - **【次の線】EWLカスケードで瞬時/kinematic fix**: 現エンジンの瞬時(単エポック)fixは0%＝96.4%は

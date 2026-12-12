@@ -50,6 +50,7 @@ int main(int argc, char **argv) {
     printf("[nfreq=%d]\n", opt.nfreq);
     if (getenv("RTK_STATIC")) { opt.proc_pos = 1e-3; opt.dynamic = 0; printf("[静的モード proc_pos=%.0e]\n", opt.proc_pos); }
     if (getenv("RATIO_MIN")) { opt.ratio_min = atof(getenv("RATIO_MIN")); printf("[ratio_min=%.1f]\n", opt.ratio_min); }
+    if (getenv("CSDET")) { opt.slip_gfmw = 1; printf("[GF/MWサイクルスリップ検出 有効]\n"); }
     int instant = getenv("INSTANT") ? 1 : 0;   /* 1=毎エポック再初期化(EKF履歴なし=瞬時fix評価) */
     if (instant) printf("[瞬時モード: 各エポックをEKF履歴なしで単独解(EWLカスケードの比較基準)]\n");
     rtk_t rtk; rtk_init(&rtk, &opt, basepos);
@@ -59,6 +60,7 @@ int main(int argc, char **argv) {
     double fsumh2=0, fsumv2=0;                    /* FLOATのENU誤差統計 */
     int fixh_cnt=0;
     int nfalse=0;                                 /* 偽FIX(FIXなのに水平>5cm) */
+    long nslip=0; int nslip_ep=0;                 /* GF/MW検出スリップ: 総数/検出エポック数 */
     double fx=0, fy=0, fz=0, fx2=0, fy2=0, fz2=0; /* FIX解の自己散布(真値非依存) */
 
     obs_t rovobs;
@@ -76,6 +78,7 @@ int main(int argc, char **argv) {
         nav_t nav; rinex_build_nav(&store, rovobs.time, &nav);
         if (instant) rtk_init(&rtk, &opt, basepos);   /* 履歴を毎回捨てる */
         int stat = rtk_process(&rtk, &rovobs, &base_epochs[bi], &nav);
+        if (rtk.sol.nslip) { nslip += rtk.sol.nslip; nslip_ep++; }
 
         double d[3] = { rtk.sol.rr[0]-truth[0], rtk.sol.rr[1]-truth[1], rtk.sol.rr[2]-truth[2] };
         double enu[3]; ecef2enu(tpos, d, enu);
@@ -106,6 +109,7 @@ int main(int argc, char **argv) {
     printf("\n==== 評価結果 (対RTKLIB真値) ====\n");
     printf("エポック総数 %d : FIX %d (%.1f%%)  FLOAT %d  SINGLE %d  NONE %d\n",
            nep, nfix, 100.0*nfix/(nep?nep:1), nflt, nsingle, nnone);
+    printf("GF/MWスリップ検出: %ld件 (%d エポック)\n", nslip, nslip_ep);
     if (fixh_cnt) {
         printf("FIX   : 水平RMS=%.3f m  鉛直RMS=%.3f m  水平最大=%.3f m  鉛直最大=%.3f m\n",
                sqrt(sumh2/fixh_cnt), sqrt(sumv2/fixh_cnt), maxh, maxv);

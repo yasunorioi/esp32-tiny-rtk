@@ -27,6 +27,12 @@ typedef struct {
     int      ambsat[MAXAMB]; /* slot i の衛星(satno) */
     int      ambfrq[MAXAMB]; /* slot i の周波数band */
     int      refprev[4];     /* 前エポックの参照衛星(G,E,J,C) ヒステリシス用 */
+
+    /* --- GF/MW サイクルスリップ検出の履歴(衛星×band。bandはband0とのペア、f=0未使用) --- */
+    double   cs_gf[MAXSAT][NFREQ];  /* 前エポックの単一差分 geometry-free 位相 [m] */
+    double   cs_mw[MAXSAT][NFREQ];  /* 単一差分 Melbourne-Wübbena WLアンビの走行平均 [cycle] */
+    uint8_t  cs_n[MAXSAT][NFREQ];   /* MW走行平均のサンプル数(上限MW_NMAX<255) */
+    uint8_t  cs_ok[MAXSAT][NFREQ];  /* 前値が有効か(連続性あり) */
 } rtk_t;
 
 rtkopt_t rtk_default_opt(void);

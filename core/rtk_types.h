@@ -121,6 +121,7 @@ typedef struct {
     float   qr[6];            /* 位置共分散(上三角) xx,yy,zz,xy,yz,zx */
     uint8_t stat;             /* SOLQ_* */
     uint8_t ns;              /* 使用衛星数 */
+    uint16_t nslip;           /* このエポックでGF/MW検出した(衛星×周波数)スリップ数 */
     float   ratio;            /* アンビギュイティ比検定値 */
     float   age;              /* 補正データ遅延 [s] */
 } sol_t;
@@ -136,6 +137,7 @@ typedef struct {
     int    navsys;            /* 使用システム bitmask */
     int    nfreq;             /* 使用周波数数 (1..NFREQ=3) */
     int    dynamic;           /* 0=static,1=kinematic */
+    int    slip_gfmw;         /* 0=LLIのみ, 1=GF/MW独立スリップ検出も有効(既定0) */
 } rtkopt_t;
 
 #endif /* RTK_TYPES_H */

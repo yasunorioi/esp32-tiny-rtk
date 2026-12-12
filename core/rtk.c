@@ -14,6 +14,9 @@
  */
 #include <math.h>
 #include <string.h>
+#ifdef CS_DEBUG
+#include <stdio.h>
+#endif
 #include "rtk_types.h"
 #include "rtk_math.h"
 #include "rtk_sat.h"
@@ -31,6 +34,18 @@
 #ifndef FIX_RESID_MAX
 #define FIX_RESID_MAX 0.02   /* fix後検証: 固定DDの位相残差RMS上限[m]。超えたら誤fixとして棄却(偽FIX防止)。-Dで調律 */
 #endif
+/* ---- GF/MW サイクルスリップ検出の閾値(LLIを補完する独立検出) ---- */
+#ifndef THRES_GF
+#define THRES_GF   0.05      /* geometry-free SD位相の一次差分スリップ閾値[m]。1cycle(L1=0.19m)より十分小、
+                              * 短基線のSD電離層揺らぎより大。これを超える飛び=スリップ。-Dで調律 */
+#endif
+#ifndef THRES_MW
+#define THRES_MW   3.0       /* Melbourne-Wübbena WLアンビ(SD)の走行平均からの飛び閾値[cycle]。
+                              * WL波長~0.86m, SDコード雑音~0.5cycleの数σ。GFが弱いΔφ比を補完。-Dで調律 */
+#endif
+#ifndef MW_NMAX
+#define MW_NMAX    30        /* MW走行平均の最大サンプル数(上限で一定重みに) */
+#endif
 
 /* ---- 作業バッファ(単スレッド前提の静的) ----
  * EKF観測更新の行列は fp_t(既定float)=混合精度。差分残差/共分散/Jacobianは小さく
@@ -47,6 +62,7 @@ static double asub[MAXAMB], Qsub[MAXAMB*MAXAMB], intsub[MAXAMB];  /* partial AR 
 static int    aractive[MAXAMB], fixidx[MAXAMB];
 static double rs_[MAXSAT][3]; static double dts_[MAXSAT]; static int ok_[MAXSAT];
 static double rsb_[MAXSAT][3]; static double dtsb_[MAXSAT]; static int okb_[MAXSAT]; /* base時刻の衛星位置 */
+static uint8_t cs_slip[MAXSAT][NFREQ];   /* GF/MW検出の当該エポックのスリップフラグ */
 
 /* ---- fp_t 用の最小行列演算(混合精度のEKF更新に使用) ---- */
 static void fmat_tran(const fp_t *A, fp_t *C, int n, int m) {
@@ -159,6 +175,8 @@ rtkopt_t rtk_default_opt(void) {
     o.err_phase=0.003; o.err_code=0.3;
     o.proc_pos=30.0; o.proc_amb=1e-4;
     o.navsys=SYS_GPS|SYS_GAL|SYS_QZS|SYS_BDS; o.nfreq=2; o.dynamic=1;
+    o.slip_gfmw=0;   /* GF/MWスリップ検出は既定OFF(LLIのみ)。静止では比検定/残差検証と役割重複。
+                        3周波kinematic/瞬時fixでの誤整数防止に効くので用途に応じ1に */
     return o;
 }
 
@@ -199,6 +217,126 @@ typedef struct {
     double lam, ddPhi, ddP, el;
 } dd_t;
 
+/* 中央値(配列を破壊的に部分ソート)。n<=0で0。 */
+static double median_d(double *v, int n) {
+    if (n <= 0) return 0.0;
+    for (int i = 1; i < n; i++) {           /* 挿入ソート(nは1エポックの衛星数で小さい) */
+        double t = v[i]; int j = i-1;
+        while (j >= 0 && v[j] > t) { v[j+1] = v[j]; j--; }
+        v[j+1] = t;
+    }
+    return (n & 1) ? v[n/2] : 0.5*(v[n/2-1]+v[n/2]);
+}
+
+/* GF/MW サイクルスリップ検出。受信機LLIを補完する独立検出。
+ *   単一差分(rover-base)の geometry-free 位相 GF=λ0·L0-λf·Lf と、
+ *   Melbourne-Wübbena ワイドレーンアンビ MW を衛星ごと・band0とのペア(0,f)で追跡。
+ *   【共通モード除去】基準局の一斉位相調整や電離層ドリフトは全衛星に同程度乗り、
+ *   二重差分では参照衛星との差で相殺される=実スリップではない。そこでエポックごとに
+ *   全衛星のGF/MW一次差分の中央値を引き、残差がしきい値を超えた衛星だけをスリップ判定。
+ *   真のスリップは1衛星に出る差分なので中央値除去で浮く。
+ *   band局在: 全ペアが飛んだらband0共通スリップ(全band再初期化)、一部のみならそのbandのみ。
+ *   slip[sat-1][f]=1 を立て呼出側で該当SDアンビを再初期化させる。戻り=フラグ総数。 */
+static double cs_gfnew[MAXOBS][NFREQ], cs_mwnew[MAXOBS][NFREQ];  /* 当該エポックのGF/MW */
+static int    cs_esat[MAXOBS];                                  /* エントリ衛星 */
+static uint8_t cs_epres[MAXOBS][NFREQ], cs_ehist[MAXOBS][NFREQ];
+static double  cs_tmp[MAXOBS];                                  /* 中央値計算の一時配列 */
+static int detect_slips(rtk_t *rtk, const obs_t *rover, const obs_t *base,
+                        int reinit_all, uint8_t slip[][NFREQ]) {
+    const rtkopt_t *opt = &rtk->opt;
+    int nf = (opt->nfreq < NFREQ) ? opt->nfreq : NFREQ;
+    int total = 0;
+    for (int s = 0; s < MAXSAT; s++) for (int f = 0; f < NFREQ; f++) slip[s][f] = 0;
+    if (reinit_all)   /* ギャップ/初回: 履歴を全消去し再基準化 */
+        for (int s = 0; s < MAXSAT; s++) for (int f = 0; f < NFREQ; f++) rtk->cs_ok[s][f] = 0;
+
+    /* ---- パスA: 全共通衛星のGF/MWと一次差分を算出 ---- */
+    int ne = 0;
+    for (int ir = 0; ir < rover->n && ne < MAXOBS; ir++) {
+        int sat = rover->data[ir].sat;
+        int ib = obs_index(base, sat);
+        if (ib < 0) continue;
+        const obsd_t *R = &rover->data[ir], *B = &base->data[ib];
+        if (R->L[0]==0 || B->L[0]==0 || R->P[0]==0 || B->P[0]==0) {
+            for (int f = 1; f < NFREQ; f++) rtk->cs_ok[sat-1][f] = 0;  /* band0欠測=連続性切れ */
+            continue;
+        }
+        double f0 = sat2freq(sat, 0), lam0 = CLIGHT/f0;
+        double sdL0 = R->L[0] - B->L[0];        /* [cycle] */
+        double sdP0 = R->P[0] - B->P[0];        /* [m] */
+        cs_esat[ne] = sat;
+        for (int f = 0; f < NFREQ; f++) { cs_epres[ne][f] = 0; cs_ehist[ne][f] = 0; }
+        for (int f = 1; f < nf; f++) {
+            if (R->L[f]==0 || B->L[f]==0 || R->P[f]==0 || B->P[f]==0) {
+                rtk->cs_ok[sat-1][f] = 0; continue;
+            }
+            double ff = sat2freq(sat, f), lamf = CLIGHT/ff;
+            double sdLf = R->L[f] - B->L[f];
+            double sdPf = R->P[f] - B->P[f];
+            double gf = lam0*sdL0 - lamf*sdLf;                        /* GF SD位相 [m] */
+            double lamw = CLIGHT/(f0 - ff);                           /* WL波長 */
+            double mw = (sdL0 - sdLf) - (f0*sdP0 + ff*sdPf)/((f0+ff)*lamw);  /* MW WLアンビ [cycle] */
+            cs_gfnew[ne][f] = gf; cs_mwnew[ne][f] = mw; cs_epres[ne][f] = 1;
+            if (rtk->cs_ok[sat-1][f]) cs_ehist[ne][f] = 1;   /* 一次差分は後で算出 */
+        }
+        ne++;
+    }
+
+    /* ---- パスB: band毎に一次差分の中央値(共通モード)を推定 ---- */
+    double medgf[NFREQ] = {0}, medmw[NFREQ] = {0};
+    for (int f = 1; f < nf; f++) {
+        int m = 0;
+        for (int e = 0; e < ne; e++) if (cs_ehist[e][f])
+            cs_tmp[m++] = cs_gfnew[e][f] - rtk->cs_gf[cs_esat[e]-1][f];
+        medgf[f] = median_d(cs_tmp, m);
+        m = 0;
+        for (int e = 0; e < ne; e++) if (cs_ehist[e][f])
+            cs_tmp[m++] = cs_mwnew[e][f] - rtk->cs_mw[cs_esat[e]-1][f];
+        medmw[f] = median_d(cs_tmp, m);
+    }
+
+    /* ---- パスC: 共通モード除去後の残差でスリップ判定し履歴更新 ---- */
+    for (int e = 0; e < ne; e++) {
+        int sat = cs_esat[e];
+        int jmp[NFREQ] = {0}, np = 0, nj = 0;
+        for (int f = 1; f < nf; f++) {
+            if (!cs_epres[e][f]) continue;
+            np++;
+            int jump = 0;
+            double rgf = 0.0, rmw = 0.0;
+            if (cs_ehist[e][f]) {                         /* 共通モード除去後の残差で判定 */
+                rgf = (cs_gfnew[e][f] - rtk->cs_gf[sat-1][f]) - medgf[f];
+                rmw = (cs_mwnew[e][f] - rtk->cs_mw[sat-1][f]) - medmw[f];
+                if (fabs(rgf) > THRES_GF) jump = 1;
+                if (fabs(rmw) > THRES_MW) jump = 1;
+            }
+            if (jump || !cs_ehist[e][f]) {
+                rtk->cs_mw[sat-1][f] = cs_mwnew[e][f]; rtk->cs_n[sat-1][f] = 1;  /* 平均リセット */
+            } else {                                      /* MWは走行平均でコード雑音を抑圧 */
+                int n = rtk->cs_n[sat-1][f]; if (n < MW_NMAX) n++;
+                rtk->cs_mw[sat-1][f] += (cs_mwnew[e][f] - rtk->cs_mw[sat-1][f]) / n;
+                rtk->cs_n[sat-1][f] = (uint8_t)n;
+            }
+            rtk->cs_gf[sat-1][f] = cs_gfnew[e][f];        /* GFは一次差分: 最新値を保持(残差算出後) */
+            rtk->cs_ok[sat-1][f] = 1;
+            if (jump) { jmp[f] = 1; nj++;
+#ifdef CS_DEBUG
+                fprintf(stderr, "  [slip] sat=%d f=%d rGF=%+.3f rMW=%+.3f (medGF=%+.3f medMW=%+.3f)\n",
+                        sat, f, rgf, rmw, medgf[f], medmw[f]);
+#endif
+            }
+        }
+        if (nj == 0) continue;
+        if (nj == np) {               /* 全ペアが飛んだ=band0共通スリップ→全band再初期化 */
+            slip[sat-1][0] = 1; total++;
+            for (int f = 1; f < nf; f++) if (cs_epres[e][f]) { slip[sat-1][f] = 1; total++; }
+        } else {                      /* 一部ペアのみ=band0は健全、該当bandのみ */
+            for (int f = 1; f < nf; f++) if (jmp[f]) { slip[sat-1][f] = 1; total++; }
+        }
+    }
+    return total;
+}
+
 int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
                 const nav_t *nav) {
     const rtkopt_t *opt = &rtk->opt;
@@ -229,6 +367,10 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
 
     double dt = was_init ? gtime_diff(rover->time, rtk->tprev) : 0.0;
     int reinit_all = (!was_init) || dt <= 0.0 || dt > 10.0;
+
+    /* GF/MWでサイクルスリップを独立検出(受信機LLIを補完)。既定OFF、opt.slip_gfmwで有効化。 */
+    if (opt->slip_gfmw)
+        sol->nslip = (uint16_t)detect_slips(rtk, rover, base, reinit_all, cs_slip);
 
     /* 共通衛星と仰角 */
     int csat[MAXSAT], csys[MAXSAT]; double cel[MAXSAT]; int nc = 0;
@@ -272,10 +414,11 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
         if (reinit_all) continue;
         int j = slot_find(rtk, Wsat[i], Wfrq[i]);
         if (j < 0) continue;
-        /* スリップ判定(rover/base LLI bit0) */
+        /* スリップ判定(rover/base LLI bit0 + GF/MW独立検出)。どれかが立てば再初期化 */
         int ir = obs_index(rover, Wsat[i]), ib = obs_index(base, Wsat[i]);
         int f = Wfrq[i];
         if ((rover->data[ir].LLI[f] & 1) || (base->data[ib].LLI[f] & 1)) continue;
+        if (opt->slip_gfmw && cs_slip[Wsat[i]-1][f]) continue;
         src[i] = j;
     }
     for (int i = 0; i < nx*nx; i++) Pn[i] = 0;
