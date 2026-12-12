@@ -26,3 +26,5 @@ __pycache__/
 # scratch
 tmp/
 eval/prec_test
+# 自前インフラの実値(caster/mount等)。公開リポに出さない。secrets.h.example を複製して作る
+firmware/src/secrets.h

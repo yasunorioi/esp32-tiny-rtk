@@ -1,37 +1,45 @@
 /* esp32-tiny-rtk firmware : アプリ本体(薄い配線)
  *
- * ボード(ピン)= board_<board>.h, 受信機ドライバ= gnss_<receiver>.cpp をビルドフラグで選択。
- * 本ファイルは board/gnss/core を繋ぐだけ。現段階は bring-up(生観測の流量表示)。
- * 配線: 受信機 TXD1→G39, RXD1←G38, GND共通 (board_atoms3.h)。
+ * ボード(ピン)=board_<board>.h, 受信機=gnss_<receiver>.cpp, 補正源=corr_<src>.cpp を
+ * ビルドフラグで選択。本ファイルは board/gnss/corr/core を繋ぐだけ。
+ * 現段階は bring-up: rover 生観測(RAWX)と基準局補正(NTRIP RTCM)の流量を並べて表示。
+ * 配線: 受信機 TXD1→G39, RXD1←G38, GND共通 (board_atoms3.h)。WiFiはWiFiManagerポータル。
  */
 #include <Arduino.h>
 #include "board.h"
 #include "gnss.h"
+#include "corr.h"
 
 void setup() {
     Serial.begin(115200);
     delay(400);
     Serial.println();
-    Serial.printf("=== esp32-tiny-rtk : %s / GNSS bring-up ===\n", BOARD_NAME);
+    Serial.printf("=== esp32-tiny-rtk : %s / rover+base bring-up ===\n", BOARD_NAME);
     Serial.printf("heap free %u KB / PSRAM %u KB\n",
                   (unsigned)(ESP.getFreeHeap()/1024), (unsigned)(ESP.getPsramSize()/1024));
-    gnss_begin();
-    Serial.println("---- sniff開始 (ACK待ち) ----");
+    corr_begin();   /* WiFi(ポータル)→caster。未設定なら 'esp32-tiny-rtk' APで設定 */
+    gnss_begin();   /* F9P: RAWX/SFRBX有効化＋460800昇速 */
+    Serial.println("---- bring-up開始 ----");
 }
 
 void loop() {
     static uint32_t tStat = 0;
     gnss_service();
+    corr_service();
 
     uint32_t now = millis();
     if (now - tStat >= 1000) {
-        gnss_stat_t s;
-        gnss_get_stat(&s, true);
-        Serial.printf("[stat] %lu B/s  RAWX=%lu(meas %d)  SFRBX=%lu  NMEA=%lu  ACK=%s\n",
-                      (unsigned long)s.bytes, (unsigned long)s.rawx, s.last_meas,
-                      (unsigned long)s.sfrbx, (unsigned long)s.nmea,
-                      s.ack==1?"OK":s.ack==-1?"NAK":"-");
-        if (s.last_gga[0]) Serial.printf("  %s\n", s.last_gga);
+        gnss_stat_t g; gnss_get_stat(&g, true);
+        corr_stat_t c; corr_get_stat(&c, true);
+        Serial.printf("[rover] %lu B/s  RAWX=%lu(meas %d)  SFRBX=%lu  NMEA=%lu  ACK=%s\n",
+                      (unsigned long)g.bytes,(unsigned long)g.rawx,g.last_meas,
+                      (unsigned long)g.sfrbx,(unsigned long)g.nmea,
+                      g.ack==1?"OK":g.ack==-1?"NAK":"-");
+        Serial.printf("[base ] link=%s ip=%s  %lu B/s  RTCM=%lu(crcErr %lu)  ",
+                      c.link_up?"UP":"--", c.ip, (unsigned long)c.bytes,
+                      (unsigned long)c.frames, (unsigned long)c.crc_err);
+        for (int i=0;i<c.ntypes;i++) Serial.printf("%u:%u ", c.types[i].type, c.types[i].cnt);
+        Serial.println();
         tStat = now;
     }
 }

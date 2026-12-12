@@ -95,6 +95,9 @@ static void feed(uint8_t c) {
 
 /* ---- 公開API ---- */
 void gnss_begin(void) {
+    /* RAWXフレームは~2KB/epoch。WiFi等でloopがジッタすると既定256BのRX FIFOが溢れ
+     * フレーム破損→取りこぼす。数epoch分の余裕を持たせる(begin前に設定要)。 */
+    Serial1.setRxBufferSize(4096);
     /* F9Pは再起動していない限り前回RAMの460800が残る可能性がある。38400/460800
      * どちらに居ても最終的に460800で噛み合う自己修復シーケンスで設定する。 */
     Serial1.begin(BAUD_DEF, SERIAL_8N1, GNSS_UART_RX_PIN, GNSS_UART_TX_PIN);
