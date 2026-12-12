@@ -33,9 +33,10 @@ typedef double fp_t;
 #define MU_GPS      3.9860050e14           /* 地心重力定数 [m^3/s^2] (GPS) */
 #define MU_GAL      3.986004418e14         /* (Galileo/BeiDou) */
 
-/* ---- 周波数 [Hz] ---- band0=L1系, band1=L2/E5b系 ---- */
+/* ---- 周波数 [Hz] ---- band0=L1系, band1=L2/E5b系, band2=L5/E5a系(1176.45MHz) ---- */
 #define FREQ_L1     1.57542e9              /* GPS L1 / GAL E1 / QZS L1 */
 #define FREQ_L2     1.22760e9              /* GPS L2 / QZS L2 */
+#define FREQ_L5     1.17645e9              /* GPS L5 / GAL E5a / QZS L5 (=115·f0) */
 #define FREQ_E5B    1.20714e9              /* GAL E5b */
 #define FREQ_B1I    1.561098e9             /* BeiDou B1I */
 #define FREQ_B2I    1.20714e9              /* BeiDou B2I */
@@ -54,7 +55,7 @@ typedef double fp_t;
 #define NSAT_BDS    63
 #define MAXSAT      (NSAT_GPS+NSAT_GAL+NSAT_QZS+NSAT_BDS)   /* =141 */
 
-#define NFREQ       2                      /* 使用周波数数 (L1 + L2/E5b) */
+#define NFREQ       3                      /* 使用周波数数 (L1 + L2/E5b + L5/E5a) */
 #define MAXOBS      MAXSAT                 /* 1エポック最大観測数 */
 
 /* EKF状態: [rover ECEF x,y,z] + [DD整数アンビギュイティ(フロート)] */
@@ -133,7 +134,7 @@ typedef struct {
     double proc_pos;          /* 位置プロセスノイズ [m/sqrt(s)] (kinematic大) */
     double proc_amb;          /* アンビプロセスノイズ [cycle/sqrt(s)] (≈0) */
     int    navsys;            /* 使用システム bitmask */
-    int    nfreq;             /* 使用周波数数 (1 or 2) */
+    int    nfreq;             /* 使用周波数数 (1..NFREQ=3) */
     int    dynamic;           /* 0=static,1=kinematic */
 } rtkopt_t;
 

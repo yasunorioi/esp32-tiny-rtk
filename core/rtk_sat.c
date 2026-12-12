@@ -28,14 +28,16 @@ int satsys(int sat, int *prn) {
 
 double sat2freq(int sat, int band) {
     int sys = satsys(sat, 0);
-    if (band == 0) {  /* L1系 */
+    if (band == 0) {          /* L1系: GPS L1 / GAL E1 / QZS L1 / BDS B1I */
         return (sys == SYS_BDS) ? FREQ_B1I : FREQ_L1;
-    } else {          /* L2/E5b系 */
+    } else if (band == 1) {   /* L2/E5b系 */
         switch (sys) {
-            case SYS_GAL: return FREQ_E5B;
+            case SYS_GAL: return FREQ_E5B;    /* GAL E5b */
             case SYS_BDS: return FREQ_B2I;
-            default:      return FREQ_L2;  /* GPS/QZS */
+            default:      return FREQ_L2;     /* GPS/QZS L2 */
         }
+    } else {                  /* band==2: L5/E5a系 (1176.45MHz 共通) */
+        return FREQ_L5;       /* GPS L5 / GAL E5a / QZS L5 (BDS B2a=同値) */
     }
 }
 
@@ -55,7 +57,9 @@ static double kepler(double M, double e) {
 
 int eph2pos(const eph_t *eph, gtime_t t, double *rs, double *dts) {
     if (!eph || eph->sat <= 0 || eph->A <= 0.0) return -1;
-    int sys = satsys(eph->sat, 0);
+    int prn; int sys = satsys(eph->sat, &prn);
+    /* BDS GEO(C01-05, C59-63)は固定点用の別式が要る。骨格の標準Keplerでは不正なので除外(TODO)。*/
+    if (sys == SYS_BDS && (prn <= 5 || prn >= 59)) return -1;
     double mu   = (sys == SYS_GAL || sys == SYS_BDS) ? MU_GAL : MU_GPS;
     double omge = OMGE;   /* BeiDou GEOは本来別扱いだが骨格では共通(TODO) */
 

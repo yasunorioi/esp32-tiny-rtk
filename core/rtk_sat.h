@@ -7,7 +7,7 @@
 /* 衛星連番(satno)とシステム/PRNの相互変換 */
 int    satno(int sys, int prn);          /* 失敗0 */
 int    satsys(int sat, int *prn);        /* satのシステムを返しprnを設定 */
-double sat2freq(int sat, int band);      /* band0=L1系, band1=L2/E5b系。[Hz] */
+double sat2freq(int sat, int band);      /* band0=L1系, band1=L2/E5b系, band2=L5/E5a系。[Hz] */
 
 /* 時刻差 a-b [s] (週番号を考慮) */
 double gtime_diff(gtime_t a, gtime_t b);

@@ -64,9 +64,11 @@ int main(int argc, char **argv) {
         nav_t nav; rinex_build_nav(&store,ro.time,&nav);
 
         /* 衛星位置(GPSのみ, band0)。rover時刻とbase時刻で別々に計算 */
+        int wantsys = getenv("SYS") ? atoi(getenv("SYS")) : SYS_GPS;  /* 対象システム(1=GPS,8=BDS) */
         int sats[64]; double el[64]; double rs[64][3]; double rsb[64][3]; int n=0;
         for(int i=0;i<ro.n;i++){
-            int sat=ro.data[i].sat; if(satsys(sat,0)!=SYS_GPS) continue;
+            int sat=ro.data[i].sat; if(satsys(sat,0)!=wantsys) continue;
+            { int pp; if(satsys(sat,&pp)==SYS_BDS && (pp<=5||pp>=59)) continue; } /* BDS GEO除外 */
             const eph_t *e=&nav.eph[sat-1]; if(e->sat!=sat||e->A<=0) continue;
             int bidx=-1; for(int j=0;j<bo->n;j++) if(bo->data[j].sat==sat){bidx=j;break;}
             if(bidx<0) continue;
@@ -89,7 +91,8 @@ int main(int argc, char **argv) {
         int ref=sats[ri];
         int irr=-1,ibr=-1; for(int j=0;j<ro.n;j++) if(ro.data[j].sat==ref)irr=j;
         for(int j=0;j<bo->n;j++) if(bo->data[j].sat==ref)ibr=j;
-        double lam=CLIGHT/FREQ_L1;
+        int band = getenv("BAND") ? atoi(getenv("BAND")) : 0;   /* 位相DDを見る周波数band(0=L1,2=L5) */
+        double lam=CLIGHT/sat2freq(ref,band);
         double rng_ref_r=rng_trop(rs[ri],truth), rng_ref_b=rng_trop(rsb[ri],rb);
         double sum2=0; int m=0; double maxf=0;
         printf("== epoch %d (n_GPS=%d, ref=G%02d) ==\n",epn,n,ref%100);
@@ -99,8 +102,8 @@ int main(int argc, char **argv) {
             int irs=-1,ibs=-1; for(int j=0;j<ro.n;j++) if(ro.data[j].sat==sat)irs=j;
             for(int j=0;j<bo->n;j++) if(bo->data[j].sat==sat)ibs=j;
             if(irs<0||ibs<0) continue;
-            if(ro.data[irs].L[0]==0||bo->data[ibs].L[0]==0||ro.data[irr].L[0]==0||bo->data[ibr].L[0]==0) continue;
-            double ddPhi=(ro.data[irs].L[0]-bo->data[ibs].L[0])-(ro.data[irr].L[0]-bo->data[ibr].L[0]);
+            if(ro.data[irs].L[band]==0||bo->data[ibs].L[band]==0||ro.data[irr].L[band]==0||bo->data[ibr].L[band]==0) continue;
+            double ddPhi=(ro.data[irs].L[band]-bo->data[ibs].L[band])-(ro.data[irr].L[band]-bo->data[ibr].L[band]);
             double rng_s_r=rng_trop(rs[i],truth), rng_s_b=rng_trop(rsb[i],rb);
             double ddrho=(rng_s_r-rng_s_b)-(rng_ref_r-rng_ref_b);
             double ddN=ddPhi-ddrho/lam;

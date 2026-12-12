@@ -44,7 +44,10 @@ int main(int argc, char **argv) {
     double tpos[3]; ecef2pos(truth, tpos);
 
     rtkopt_t opt = rtk_default_opt();
-    opt.navsys = SYS_GPS | SYS_GAL | SYS_QZS;   /* 第一評価はBeiDou除外 */
+    opt.navsys = SYS_GPS | SYS_GAL | SYS_QZS;   /* 既定はBeiDou除外 */
+    if (getenv("BDS")) { opt.navsys |= SYS_BDS; printf("[BeiDou B1I 有効(IGSO/MEO, GEOは除外)]\n"); }
+    opt.nfreq = getenv("NF") ? atoi(getenv("NF")) : NFREQ;  /* 使用周波数数(既定=全3周波)。NF=2で2周波比較 */
+    printf("[nfreq=%d]\n", opt.nfreq);
     if (getenv("RTK_STATIC")) { opt.proc_pos = 1e-3; opt.dynamic = 0; printf("[静的モード proc_pos=%.0e]\n", opt.proc_pos); }
     if (getenv("RATIO_MIN")) { opt.ratio_min = atof(getenv("RATIO_MIN")); printf("[ratio_min=%.1f]\n", opt.ratio_min); }
     rtk_t rtk; rtk_init(&rtk, &opt, basepos);
@@ -80,7 +83,9 @@ int main(int argc, char **argv) {
             nfix++; sumh2 += herr*herr; sumv2 += verr*verr; fixh_cnt++;
             if (herr > maxh) maxh = herr;
             if (verr > maxv) maxv = verr;
-            if (herr > 0.05) nfalse++;            /* 偽FIX候補 */
+            if (herr > 0.05) { nfalse++;          /* 偽FIX候補 */
+                printf("  [偽FIX] ep%03d ns(fix)=%d ratio=%.1f H=%.3f V=%.3f\n",
+                       nep, rtk.sol.ns, rtk.sol.ratio, herr, verr); }
             /* 真値からの偏差(小さい値)で累積し桁落ちを回避 */
             fx+=d[0]; fy+=d[1]; fz+=d[2];
             fx2+=d[0]*d[0]; fy2+=d[1]*d[1]; fz2+=d[2]*d[2];
@@ -106,6 +111,7 @@ int main(int argc, char **argv) {
         double mx=fx/nfix, my=fy/nfix, mz=fz/nfix;
         double sx=sqrt(fx2/nfix-mx*mx), sy=sqrt(fy2/nfix-my*my), sz=sqrt(fz2/nfix-mz*mz);
         printf("自己散布3D-std=%.4f m (X%.4f Y%.4f Z%.4f)\n", sqrt(sx*sx+sy*sy+sz*sz), sx,sy,sz);
+        printf("自作エンジン平均FIX ECEF: %.4f %.4f %.4f\n", truth[0]+mx, truth[1]+my, truth[2]+mz);
     }
     if (nflt) {
         printf("FLOAT : 水平RMS=%.3f m  鉛直RMS=%.3f m\n",

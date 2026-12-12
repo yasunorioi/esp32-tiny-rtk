@@ -63,11 +63,7 @@ int rinex_read_nav(const char *path, ephstore_t *st) {
     while (fgets(line, sizeof(line), fp)) {
         if (inhdr) { if (strstr(line, "END OF HEADER")) inhdr = 0; continue; }
         int si = letter2idx(line[0]);
-        if (si < 0) continue;                 /* G/E/J/C 以外(R等)は7+1行読み飛ばし不要: 行頭で判断 */
-        if (si == 3) {                         /* BeiDouは第一評価では除外(時系未対応) */
-            for (int k = 0; k < 7; k++) if (!fgets(line, sizeof(line), fp)) break;
-            continue;
-        }
+        if (si < 0) continue;                 /* G/E/J/C 以外(R等)は行頭で判断して読み飛ばし */
         /* 1行目: SV + epoch + af0 af1 af2 */
         int prn, Y,Mo,D,H,Mi,Sx;
         char sv[4] = { line[0], line[1], line[2], 0 };
@@ -104,12 +100,17 @@ int rinex_read_nav(const char *path, ephstore_t *st) {
         e->i0=orbit[3][0]; e->crc=orbit[3][1]; e->omg=orbit[3][2]; e->OMGd=orbit[3][3];
         /* orbit5: idot,codes,week,flag */
         e->idot=orbit[4][0]; int week=(int)orbit[4][2];
-        /* orbit6: sva,svh,tgd,iodc */
+        /* orbit6: sva,svh,tgd,iodc (BDSは tgd=TGD1(B1I)) */
         e->sva=(int)orbit[5][0]; e->svh=(int)orbit[5][1]; e->tgd=orbit[5][2]; e->iodc=(int)orbit[5][3];
+        /* BDS: 放送週=BDS週→GPS週(+1356)、toe/tocはBDT(=GPST-14s)→+14s。
+         * BDS/GPS週境界は同位相(2006-01-01は日曜)なので週内秒は+14で整合。 */
+        if (sys == SYS_BDS) { week += 1356; toe += 14.0; e->toc.tow += 14.0; }
         e->week = week;
         e->toe.week = week; e->toe.tow = toe;
-        /* toc.week は週跨ぎ考慮して toe 週に合わせる(5分窓なので単純化) */
         e->toc.week = week;
+        /* +14sで週末跨ぎした場合の補正 */
+        if (e->toe.tow >= 604800.0) { e->toe.tow -= 604800.0; e->toe.week++; }
+        if (e->toc.tow >= 604800.0) { e->toc.tow -= 604800.0; e->toc.week++; }
         st->n++;
     }
     fclose(fp);
@@ -129,12 +130,13 @@ void rinex_build_nav(const ephstore_t *st, gtime_t t, nav_t *nav) {
 }
 
 /* ============== OBS ============== */
-/* システム/バンドの目標周波数桁: band0, band1 (0=無) */
+/* システム/バンドの目標周波数桁: band0, band1, band2 (0=無)。
+ * band2='5'=L5/E5a(1176.45MHz)。sat2freq の band↔周波数と桁を一致させること。 */
 static const char band_digit[4][NFREQ] = {
-    {'1','2'},  /* GPS  L1,L2 */
-    {'1','7'},  /* GAL  E1,E5b */
-    {'1','2'},  /* QZS  L1,L2 */
-    {'2', 0 },  /* BDS  B1I(のみ) */
+    {'1','2','5'},  /* GPS  L1,L2,L5 */
+    {'1','7','5'},  /* GAL  E1,E5b,E5a (基準局はE5b無し→band1は自然に欠落) */
+    {'1','2','5'},  /* QZS  L1,L2,L5 */
+    {'2', 0 , 0 },  /* BDS  B1I(のみ, 第一評価は除外) */
 };
 
 int rinex_open_obs(const char *path, robs_t *o) {

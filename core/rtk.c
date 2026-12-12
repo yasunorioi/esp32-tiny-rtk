@@ -24,6 +24,13 @@
 #define INITVAR_POS 900.0    /* 位置初期分散 (30m)^2 */
 #define INITVAR_AMB 900.0    /* SDアンビ初期分散 (30cycle)^2 */
 #define MR          (2*MAXAMB)
+#ifndef MIN_FIXDD
+#define MIN_FIXDD   8        /* 部分アンビ解決で残す最小DD数。小さすぎる部分集合は冗長度不足で
+                              * 誤整数がratio検定を通りうる(初期エポックで実測)。8=冗長度5で安全。-Dで調律 */
+#endif
+#ifndef FIX_RESID_MAX
+#define FIX_RESID_MAX 0.02   /* fix後検証: 固定DDの位相残差RMS上限[m]。超えたら誤fixとして棄却(偽FIX防止)。-Dで調律 */
+#endif
 
 /* ---- 作業バッファ(単スレッド前提の静的) ----
  * EKF観測更新の行列は fp_t(既定float)=混合精度。差分残差/共分散/Jacobianは小さく
@@ -36,6 +43,8 @@ static double xn[NX];
 static double Hs[MAXOBS*4], vs[MAXOBS], ws[MAXOBS];  /* SPP/FIX用(double) */
 static double aDD[MAXAMB], QDD[MAXAMB*MAXAMB], intDD[MAXAMB];
 static double ambwork[MAXAMB*MAXAMB + 2*MAXAMB];
+static double asub[MAXAMB], Qsub[MAXAMB*MAXAMB], intsub[MAXAMB];  /* partial AR 部分集合作業用 */
+static int    aractive[MAXAMB], fixidx[MAXAMB];
 static double rs_[MAXSAT][3]; static double dts_[MAXSAT]; static int ok_[MAXSAT];
 static double rsb_[MAXSAT][3]; static double dtsb_[MAXSAT]; static int okb_[MAXSAT]; /* base時刻の衛星位置 */
 
@@ -365,19 +374,43 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
         sol->ns = (uint8_t)(nDD + 1);
     }
 
-    /* ---- 整数化(SD→DD変換して丸め; LAMBDAはTODO) ---- */
+    /* ---- 整数化: LAMBDA + 部分アンビ解決(partial AR) ----
+     * まず全DDで比検定。通らなければ float分散(QDD対角)が最大のDDから1本ずつ落として再探索し、
+     * 比検定が通る最大の部分集合をfixする。疎なL5や偏ったBDSが全体を道連れにするのを防ぐ。*/
     for (int k = 0; k < nDD; k++) aDD[k] = rtk->x[3+dd[k].ss] - rtk->x[3+dd[k].sr];
     for (int k = 0; k < nDD; k++) for (int l = 0; l < nDD; l++) {
         int sk=3+dd[k].ss, rk=3+dd[k].sr, sl=3+dd[l].ss, rl=3+dd[l].sr;
         QDD[k*nDD+l] = rtk->P[sk*nx+sl] - rtk->P[sk*nx+rl] - rtk->P[rk*nx+sl] + rtk->P[rk*nx+rl];
     }
+    for (int k = 0; k < nDD; k++) aractive[k] = 1;
+    int nact = nDD, nfix = 0;
     double ratio = 0.0;
-    int fixok = amb_resolve(aDD, QDD, nDD, intDD, &ratio, ambwork);
+    while (nact >= MIN_FIXDD) {
+        int idx[MAXAMB], m = 0;
+        for (int k = 0; k < nDD; k++) if (aractive[k]) idx[m++] = k;
+        for (int i = 0; i < m; i++) asub[i] = aDD[idx[i]];
+        for (int i = 0; i < m; i++) for (int j = 0; j < m; j++)
+            Qsub[i*m+j] = QDD[idx[i]*nDD + idx[j]];
+        double r = 0.0;
+        int ok = amb_resolve(asub, Qsub, m, intsub, &r, ambwork);
+        if (nact == nDD) ratio = r;                 /* 全集合の比検定値(表示・比較用) */
+        if (ok && r >= opt->ratio_min) {
+            for (int i = 0; i < m; i++) { intDD[idx[i]] = intsub[i]; fixidx[i] = idx[i]; }
+            nfix = m; ratio = r; break;
+        }
+        /* 最も不確かな(float分散最大の)DDを1本落として再挑戦 */
+        int worst = -1; double wv = -1.0;
+        for (int k = 0; k < nDD; k++)
+            if (aractive[k] && QDD[k*nDD+k] > wv) { wv = QDD[k*nDD+k]; worst = k; }
+        if (worst < 0) break;
+        aractive[worst] = 0; nact--;
+    }
     sol->ratio = (float)ratio;
-    if (fixok && ratio >= opt->ratio_min) {
+    if (nfix >= MIN_FIXDD) {
         double xf[3] = { rtk->x[0], rtk->x[1], rtk->x[2] };
         for (int iter = 0; iter < 10; iter++) {
-            for (int k = 0; k < nDD; k++) {
+            for (int i = 0; i < nfix; i++) {
+                int k = fixidx[i];
                 double es[3], er[3];
                 double rsr=geodist(rs_[dd[k].sat-1], xf, es);
                 double rrr=geodist(rs_[dd[k].ref-1], xf, er);
@@ -385,17 +418,30 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
                 double rrb=grange(rsb_[dd[k].ref-1], rtk->rb);
                 double ddrho=(rsr-rsb)-(rrr-rrb);
                 double sel=sin(dd[k].el>0.087?dd[k].el:0.087);
-                double *h=&Hs[k*3]; h[0]=er[0]-es[0]; h[1]=er[1]-es[1]; h[2]=er[2]-es[2];
-                vs[k]=dd[k].lam*(dd[k].ddPhi - intDD[k]) - ddrho;
-                ws[k]=sel*sel/(opt->err_phase*opt->err_phase*2.0);
+                double *h=&Hs[i*3]; h[0]=er[0]-es[0]; h[1]=er[1]-es[1]; h[2]=er[2]-es[2];
+                vs[i]=dd[k].lam*(dd[k].ddPhi - intDD[k]) - ddrho;
+                ws[i]=sel*sel/(opt->err_phase*opt->err_phase*2.0);
             }
             double dx[3];
-            if (solve_wls(Hs, vs, ws, nDD, 3, dx) < 0) break;
+            if (solve_wls(Hs, vs, ws, nfix, 3, dx) < 0) break;
             for (int k = 0; k < 3; k++) xf[k] += dx[k];
             if (dx[0]*dx[0]+dx[1]*dx[1]+dx[2]*dx[2] < 1e-8) break;
         }
-        for (int k = 0; k < 3; k++) sol->rr[k] = xf[k];
-        sol->stat = SOLQ_FIX;
+        /* fix後検証: 固定DDの位相残差RMS。誤整数は残差がdm級に残るので棄却(偽FIX防止) */
+        double rr2 = 0.0;
+        for (int i = 0; i < nfix; i++) {
+            int k = fixidx[i];
+            double rsr=grange(rs_[dd[k].sat-1], xf), rrr=grange(rs_[dd[k].ref-1], xf);
+            double rsb=grange(rsb_[dd[k].sat-1], rtk->rb), rrb=grange(rsb_[dd[k].ref-1], rtk->rb);
+            double ddrho=(rsr-rsb)-(rrr-rrb);
+            double resid=dd[k].lam*(dd[k].ddPhi - intDD[k]) - ddrho;
+            rr2 += resid*resid;
+        }
+        if (sqrt(rr2/nfix) < FIX_RESID_MAX) {
+            for (int k = 0; k < 3; k++) sol->rr[k] = xf[k];
+            sol->stat = SOLQ_FIX;
+            sol->ns = (uint8_t)nfix;
+        }
     }
 
     rtk->tprev = rover->time;
