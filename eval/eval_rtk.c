@@ -50,6 +50,8 @@ int main(int argc, char **argv) {
     printf("[nfreq=%d]\n", opt.nfreq);
     if (getenv("RTK_STATIC")) { opt.proc_pos = 1e-3; opt.dynamic = 0; printf("[静的モード proc_pos=%.0e]\n", opt.proc_pos); }
     if (getenv("RATIO_MIN")) { opt.ratio_min = atof(getenv("RATIO_MIN")); printf("[ratio_min=%.1f]\n", opt.ratio_min); }
+    int instant = getenv("INSTANT") ? 1 : 0;   /* 1=毎エポック再初期化(EKF履歴なし=瞬時fix評価) */
+    if (instant) printf("[瞬時モード: 各エポックをEKF履歴なしで単独解(EWLカスケードの比較基準)]\n");
     rtk_t rtk; rtk_init(&rtk, &opt, basepos);
 
     int nep=0, nfix=0, nflt=0, nsingle=0, nnone=0;
@@ -72,6 +74,7 @@ int main(int argc, char **argv) {
         nep++;
 
         nav_t nav; rinex_build_nav(&store, rovobs.time, &nav);
+        if (instant) rtk_init(&rtk, &opt, basepos);   /* 履歴を毎回捨てる */
         int stat = rtk_process(&rtk, &rovobs, &base_epochs[bi], &nav);
 
         double d[3] = { rtk.sol.rr[0]-truth[0], rtk.sol.rr[1]-truth[1], rtk.sol.rr[2]-truth[2] };
