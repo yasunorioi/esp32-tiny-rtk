@@ -11,7 +11,8 @@
 #include <Arduino.h>
 #include "board.h"
 #include "gnss.h"
-#include "ubx_rawx.h"      /* RAWX → obs_t 復号 (io/。platformio の -I../io で解決) */
+#include "ubx_rawx.h"      /* RAWX  → obs_t 復号 (io/。platformio の -I../io で解決) */
+#include "ubx_sfrbx.h"     /* SFRBX → eph_t 復号 */
 
 static const uint32_t BAUD_DEF = 38400;    /* F9P UART1 既定 */
 static const uint32_t BAUD_HI  = 460800;   /* RAWX+NMEA が余裕で載る運用速度 */
@@ -55,11 +56,14 @@ static char nbuf[128]; static int nlen;
 static uint32_t cBytes=0,cRawx=0,cSfrbx=0,cNmea=0; static int lastMeas=0;
 static int8_t ackState=0; static char lastGGA[128]={0};
 
-/* RAWX payload バッファ+復号先。RAWX=16+32*numMeas(全系で~100meas→~3.3KB)。 */
+/* UBX payload バッファ+復号先。RAWX=16+32*numMeas(全系で~100meas→~3.3KB)、SFRBXは小。 */
 static uint8_t  pay[4096];
 static obs_t    g_obs;                /* 直近に復号した rover 観測(1エポック) */
 static bool     g_fresh = false;      /* 未消費の新エポックがあるか */
-static rawx_state_t g_rawx_st;        /* locktime 履歴(LLI スリップ判定) */
+static rawx_state_t  g_rawx_st;       /* locktime 履歴(LLI スリップ判定) */
+static nav_t         g_nav;           /* 蓄積中の放送暦(SFRBX) */
+static sfrbx_state_t g_sfrbx_st;      /* サブフレーム/ページ蓄積 */
+static int      g_neph = 0;           /* 暦が揃った衛星数 */
 
 static void onUbx(void) {
     if (uCls==0x02 && uId==0x15) {                                    /* RXM-RAWX */
@@ -67,7 +71,14 @@ static void onUbx(void) {
         if (uLen <= sizeof(pay) && ubx_decode_rawx(pay, uLen, &g_obs, &g_rawx_st) >= 0)
             g_fresh = true;                                           /* obs_t 更新 */
     }
-    else if (uCls==0x02 && uId==0x13) cSfrbx++;                        /* RXM-SFRBX */
+    else if (uCls==0x02 && uId==0x13) {                               /* RXM-SFRBX */
+        cSfrbx++;
+        if (uLen <= sizeof(pay) && ubx_decode_sfrbx(pay, uLen, &g_nav, &g_sfrbx_st) > 0) {
+            int n = 0;                                                /* 暦ありsat数を再集計 */
+            for (int i = 0; i < MAXSAT; i++) if (g_nav.eph[i].sat) n++;
+            g_neph = n;
+        }
+    }
     else if (uCls==0x05 && uId==0x01) ackState=1;                      /* ACK-ACK */
     else if (uCls==0x05 && uId==0x00) ackState=-1;                     /* ACK-NAK */
 }
@@ -133,9 +144,11 @@ int gnss_get_obs(obs_t *out) {
     return 1;
 }
 
+const nav_t *gnss_nav(void) { return &g_nav; }
+
 void gnss_get_stat(gnss_stat_t *o, bool reset) {
     o->bytes=cBytes; o->rawx=cRawx; o->sfrbx=cSfrbx; o->nmea=cNmea;
-    o->last_meas=lastMeas; o->ack=ackState;
+    o->last_meas=lastMeas; o->neph=g_neph; o->ack=ackState;
     strncpy(o->last_gga, lastGGA, sizeof(o->last_gga)-1);
     o->last_gga[sizeof(o->last_gga)-1]=0;
     if (reset) { cBytes=cRawx=cSfrbx=cNmea=0; lastGGA[0]=0; }  /* 窓カウンタ/GGAをクリア */

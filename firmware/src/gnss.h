@@ -18,6 +18,7 @@ typedef struct {
     uint32_t sfrbx;        /* 窓内の暦サブフレーム数 */
     uint32_t nmea;         /* 窓内のNMEA文数 */
     int      last_meas;    /* 直近の生観測メッセージの観測数(sat×freq) */
+    int      neph;         /* 放送暦(SFRBX)が揃った衛星数 */
     int8_t   ack;          /* 設定応答: 1=ACK, -1=NAK, 0=未 */
     char     last_gga[128];/* 直近のGGA文([0]非0で有効) */
 } gnss_stat_t;
@@ -29,5 +30,8 @@ void gnss_get_stat(gnss_stat_t *out, bool reset);   /* 集計取得(resetで窓�
 /* 直近エポックの rover 観測を out にコピー。新規エポックがあれば 1(消費)、無ければ 0。
  * RAWX 1本=1エポック。gnss_service() で復号済みの最新 obs_t を返す。 */
 int  gnss_get_obs(obs_t *out);
+
+/* 蓄積中の放送暦(SFRBX復号)。rtk_process にそのまま渡せる。暦ありsat数は stat.neph。 */
+const nav_t *gnss_nav(void);
 
 #endif /* GNSS_H */

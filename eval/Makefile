@@ -14,6 +14,11 @@ test_rawx: test_rawx.c rinex.c ../io/ubx_rawx.c ../core/rtk_sat.c ../core/rtk_ma
 	$(CC) $(CFLAGS) -I../core -I../io test_rawx.c rinex.c ../io/ubx_rawx.c \
 		../core/rtk_sat.c ../core/rtk_math.c $(LDLIBS) -o test_rawx
 
+# SFRBX復号(io/ubx_sfrbx)を convbin の RINEX NAV と差分検証
+test_sfrbx: test_sfrbx.c rinex.c ../io/ubx_sfrbx.c ../io/bits.c ../core/rtk_sat.c ../core/rtk_math.c
+	$(CC) $(CFLAGS) -I../core -I../io test_sfrbx.c rinex.c ../io/ubx_sfrbx.c ../io/bits.c \
+		../core/rtk_sat.c ../core/rtk_math.c $(LDLIBS) -o test_sfrbx
+
 # 幾何モデル単体診断(真値位置でのDD残差。モデルバグの切り分け用)
 diag_dd: diag_dd.c rinex.c ../core/rtk_math.c ../core/rtk_sat.c
 	$(CC) $(CFLAGS) diag_dd.c rinex.c ../core/rtk_math.c ../core/rtk_sat.c $(LDLIBS) -o diag_dd

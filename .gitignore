@@ -29,3 +29,6 @@ eval/prec_test
 # 自前インフラの実値(caster/mount等)。公開リポに出さない。secrets.h.example を複製して作る
 firmware/src/secrets.h
 eval/test_rawx
+eval/test_sfrbx
+eval/eval_rtk_prof
+gmon.out

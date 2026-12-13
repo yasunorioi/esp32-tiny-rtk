@@ -39,10 +39,10 @@ void loop() {
     if (now - tStat >= 1000) {
         gnss_stat_t g; gnss_get_stat(&g, true);
         corr_stat_t c; corr_get_stat(&c, true);
-        Serial.printf("[rover] %lu B/s  RAWX=%lu(meas %d)  obs=%dsat(sat%d P=%.1f L=%.1f)  SFRBX=%lu  NMEA=%lu  ACK=%s\n",
+        Serial.printf("[rover] %lu B/s  RAWX=%lu(meas %d)  obs=%dsat(sat%d P=%.1f L=%.1f)  SFRBX=%lu(eph %d)  NMEA=%lu  ACK=%s\n",
                       (unsigned long)g.bytes,(unsigned long)g.rawx,g.last_meas,
                       roN, roSat, roP0, roL0,
-                      (unsigned long)g.sfrbx,(unsigned long)g.nmea,
+                      (unsigned long)g.sfrbx, g.neph,(unsigned long)g.nmea,
                       g.ack==1?"OK":g.ack==-1?"NAK":"-");
         Serial.printf("[base ] link=%s ip=%s  %lu B/s  RTCM=%lu(crcErr %lu)  ",
                       c.link_up?"UP":"--", c.ip, (unsigned long)c.bytes,
