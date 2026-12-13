@@ -13,6 +13,8 @@
 #include "NTRIPClient.h"
 #include "board.h"
 #include "corr.h"
+#include "rtcm_msm.h"     /* MSM4→base obs_t, 1005/1006→ECEF (io/) */
+#include "bits.h"         /* crc24q (io/。共有実装) */
 #include "secrets.h"
 
 static NTRIPClient ntrip;
@@ -27,14 +29,15 @@ static corr_msg_t cTypes[12]; static int cN=0;
 /* ---- RTCM3 フレーミング ---- */
 static uint8_t  fr[1040]; static int fpos=0, flen=0;
 
-static uint32_t crc24q(const uint8_t *d, int n) {
-    uint32_t c = 0;
-    for (int i=0;i<n;i++) {
-        c ^= (uint32_t)d[i] << 16;
-        for (int b=0;b<8;b++) { c <<= 1; if (c & 0x1000000) c ^= 0x1864CFB; }
-    }
-    return c & 0xFFFFFF;
-}
+/* ---- MSM4/1006 復号状態 ---- */
+static rtcm_obs_t g_st;              /* MSM 複数メッセージを1epochに束ねる累積 */
+static obs_t      g_base;            /* 直近に復号完了した基準局観測 */
+static bool       g_base_fresh=false;
+static int        g_base_nsat=0;
+static double     g_ecef[3]={0,0,0}; static bool g_ecef_ok=false;
+static gtime_t    g_ref={0,0};       /* tow→週解決の基準(main が rover 時刻を設定) */
+
+/* crc24q は io/bits.c の共有実装(RTCM/Galileoと同一多項式) */
 static void count_type(uint16_t t) {
     for (int i=0;i<cN;i++) if (cTypes[i].type==t) { cTypes[i].cnt++; return; }
     if (cN < (int)(sizeof(cTypes)/sizeof(cTypes[0]))) { cTypes[cN].type=t; cTypes[cN].cnt=1; cN++; }
@@ -53,7 +56,18 @@ static void feed(uint8_t c) {
         int len = flen - 6;
         uint32_t crc = crc24q(fr, 3+len);
         uint32_t rc  = ((uint32_t)fr[3+len]<<16)|((uint32_t)fr[3+len+1]<<8)|fr[3+len+2];
-        if (crc==rc) { cFrames++; count_type((uint16_t)((fr[3]<<4)|(fr[4]>>4))); }
+        if (crc==rc) {
+            cFrames++;
+            uint16_t type = (uint16_t)((fr[3]<<4)|(fr[4]>>4));
+            count_type(type);
+            if (type==1005 || type==1006) {                     /* 基準局ARP座標 */
+                if (rtcm_decode_sta(fr, flen, g_ecef)) g_ecef_ok=true;
+            } else {                                            /* MSM4(1074/1094/1114) */
+                if (rtcm_decode_msm4(fr, flen, g_ref, &g_st, &g_base) == 1) {
+                    g_base_nsat = g_base.n; g_base_fresh = true;
+                }
+            }
+        }
         else cCrcErr++;
         fpos=0;
     }
@@ -96,7 +110,19 @@ void corr_get_stat(corr_stat_t *o, bool reset) {
     strncpy(o->ip, WiFi.localIP().toString().c_str(), sizeof(o->ip)-1); o->ip[sizeof(o->ip)-1]=0;
     o->bytes=cBytes; o->frames=cFrames; o->crc_err=cCrcErr;
     o->ntypes = cN; for (int i=0;i<cN;i++) o->types[i]=cTypes[i];
+    o->base_nsat = g_base_nsat; o->ecef_ok = g_ecef_ok;
+    o->ecef[0]=g_ecef[0]; o->ecef[1]=g_ecef[1]; o->ecef[2]=g_ecef[2];
     if (reset) { cBytes=cFrames=cCrcErr=0; cN=0; }
+}
+
+void corr_set_ref_time(gtime_t t) { g_ref = t; }
+
+int corr_get_obs(obs_t *out, double ecef[3]) {
+    if (!g_base_fresh) return 0;
+    *out = g_base;
+    ecef[0]=g_ecef[0]; ecef[1]=g_ecef[1]; ecef[2]=g_ecef[2];
+    g_base_fresh = false;
+    return 1;
 }
 
 #endif /* CORR_NTRIP */

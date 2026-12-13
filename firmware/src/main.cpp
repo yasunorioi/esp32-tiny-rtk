@@ -33,6 +33,7 @@ void loop() {
     if (gnss_get_obs(&ro)) {         /* 新エポックを復号できたら要約を控える */
         roN = ro.n;
         if (ro.n > 0) { roSat = ro.data[0].sat; roP0 = ro.data[0].P[0]; roL0 = ro.data[0].L[0]; }
+        corr_set_ref_time(ro.time);  /* 基準局MSMの tow→週解決に rover 時刻を渡す */
     }
 
     uint32_t now = millis();
@@ -44,10 +45,11 @@ void loop() {
                       roN, roSat, roP0, roL0,
                       (unsigned long)g.sfrbx, g.neph,(unsigned long)g.nmea,
                       g.ack==1?"OK":g.ack==-1?"NAK":"-");
-        Serial.printf("[base ] link=%s ip=%s  %lu B/s  RTCM=%lu(crcErr %lu)  ",
+        Serial.printf("[base ] link=%s ip=%s  %lu B/s  RTCM=%lu(crcErr %lu)  obs=%dsat  ",
                       c.link_up?"UP":"--", c.ip, (unsigned long)c.bytes,
-                      (unsigned long)c.frames, (unsigned long)c.crc_err);
+                      (unsigned long)c.frames, (unsigned long)c.crc_err, c.base_nsat);
         for (int i=0;i<c.ntypes;i++) Serial.printf("%u:%u ", c.types[i].type, c.types[i].cnt);
+        if (c.ecef_ok) Serial.printf(" ECEF=%.1f,%.1f,%.1f", c.ecef[0], c.ecef[1], c.ecef[2]);
         Serial.println();
         tStat = now;
     }

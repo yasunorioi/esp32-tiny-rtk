@@ -32,3 +32,4 @@ eval/test_rawx
 eval/test_sfrbx
 eval/eval_rtk_prof
 gmon.out
+eval/test_msm

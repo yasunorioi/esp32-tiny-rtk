@@ -19,6 +19,11 @@ test_sfrbx: test_sfrbx.c rinex.c ../io/ubx_sfrbx.c ../io/bits.c ../core/rtk_sat.
 	$(CC) $(CFLAGS) -I../core -I../io test_sfrbx.c rinex.c ../io/ubx_sfrbx.c ../io/bits.c \
 		../core/rtk_sat.c ../core/rtk_math.c $(LDLIBS) -o test_sfrbx
 
+# MSM4復号(io/rtcm_msm)を convbin の 基準局RINEX と差分検証
+test_msm: test_msm.c rinex.c ../io/rtcm_msm.c ../io/bits.c ../core/rtk_sat.c ../core/rtk_math.c
+	$(CC) $(CFLAGS) -I../core -I../io test_msm.c rinex.c ../io/rtcm_msm.c ../io/bits.c \
+		../core/rtk_sat.c ../core/rtk_math.c $(LDLIBS) -o test_msm
+
 # 幾何モデル単体診断(真値位置でのDD残差。モデルバグの切り分け用)
 diag_dd: diag_dd.c rinex.c ../core/rtk_math.c ../core/rtk_sat.c
 	$(CC) $(CFLAGS) diag_dd.c rinex.c ../core/rtk_math.c ../core/rtk_sat.c $(LDLIBS) -o diag_dd
