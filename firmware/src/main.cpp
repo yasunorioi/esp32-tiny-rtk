@@ -64,6 +64,7 @@ void loop() {
         roN = roLatest.n;
         corr_set_ref_time(roLatest.time);
         if (rtkReady && corr_get_base_at(roLatest.time, BASE_MAXAGE, &bnow)) {
+            corr_fill_eph(gnss_nav());   /* rover SFRBXの暦欠落をbase暦(RTCM)で補完(例QZS J02) */
             solStat  = rtk_process(&rtk, &roLatest, &bnow, gnss_nav());
             solNs    = rtk.sol.ns;
             solRatio = rtk.sol.ratio;

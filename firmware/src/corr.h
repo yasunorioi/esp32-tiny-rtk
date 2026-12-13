@@ -34,5 +34,8 @@ int  corr_base_ecef(double ecef[3]);
 /* 直近2つのbase epochから t時刻へ外挿した基準局観測を out に。得られれば 1(base<rover/
  * 軽遅延を短地平線externalで橋渡し)。base無/古すぎ(age>maxage)/外挿不能なら 0。 */
 int  corr_get_base_at(gtime_t t, double maxage, obs_t *out);
+/* RTCM暦(1019/1044/1046)で得た base 由来の暦で、nav の欠落sat(eph.sat==0)を埋める。
+ * rover SFRBX の取りこぼし(例QZS J02)を基準局暦で補完する。 */
+void corr_fill_eph(nav_t *nav);
 
 #endif /* CORR_H */

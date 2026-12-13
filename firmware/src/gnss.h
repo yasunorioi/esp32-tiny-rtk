@@ -31,7 +31,8 @@ void gnss_get_stat(gnss_stat_t *out, bool reset);   /* 集計取得(resetで窓�
  * RAWX 1本=1エポック。gnss_service() で復号済みの最新 obs_t を返す。 */
 int  gnss_get_obs(obs_t *out);
 
-/* 蓄積中の放送暦(SFRBX復号)。rtk_process にそのまま渡せる。暦ありsat数は stat.neph。 */
-const nav_t *gnss_nav(void);
+/* 蓄積中の放送暦(SFRBX復号)。rtk_process にそのまま渡せる。暦ありsat数は stat.neph。
+ * 非const: base由来の暦(RTCM 1019等)で欠落satを埋める corr_fill_eph に渡すため。 */
+nav_t *gnss_nav(void);
 
 #endif /* GNSS_H */

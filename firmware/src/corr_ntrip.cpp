@@ -13,7 +13,8 @@
 #include "NTRIPClient.h"
 #include "board.h"
 #include "corr.h"
-#include "rtcm_msm.h"     /* MSM4→base obs_t, 1005/1006→ECEF (io/) */
+#include "rtcm_msm.h"     /* MSM4/7→base obs_t, 1005/1006→ECEF (io/) */
+#include "rtcm_nav.h"     /* 1019/1044/1046→eph_t (io/) */
 #include "base_coast.h"   /* base_extrap (io/。短地平線外挿) */
 #include "rtk_sat.h"      /* gtime_diff */
 #include "bits.h"         /* crc24q (io/。共有実装) */
@@ -39,6 +40,9 @@ static int        g_base_count=0;    /* 完成base epoch総数(>=2で外挿可) 
 static int        g_base_nsat=0;
 static double     g_ecef[3]={0,0,0}; static bool g_ecef_ok=false;
 static gtime_t    g_ref={0,0};       /* tow→週解決の基準(main が rover 時刻を設定) */
+/* base由来の暦(RTCM 1019/1044/1046)の小型store(satで上書き)。欠落sat補完用=
+ * 29KBのnav_t常駐を避け、実運用の基準局衛星数(~21)に足る24本だけ保持。 */
+static eph_t      g_beph[24]; static int g_nbeph=0;
 
 /* crc24q は io/bits.c の共有実装(RTCM/Galileoと同一多項式) */
 static void count_type(uint16_t t) {
@@ -65,7 +69,15 @@ static void feed(uint8_t c) {
             count_type(type);
             if (type==1005 || type==1006) {                     /* 基準局ARP座標 */
                 if (rtcm_decode_sta(fr, flen, g_ecef)) g_ecef_ok=true;
-            } else {                                            /* MSM4(1074/1094/1114) */
+            } else if (type==1019 || type==1044 || type==1046) { /* 放送暦 */
+                eph_t de;
+                if (rtcm_decode_eph(fr, flen, &de) > 0) {        /* satで上書き、無ければ追加 */
+                    int k = 0; for (; k < g_nbeph; k++) if (g_beph[k].sat == de.sat) break;
+                    if (k < (int)(sizeof(g_beph)/sizeof(g_beph[0]))) {
+                        g_beph[k] = de; if (k == g_nbeph) g_nbeph++;
+                    }
+                }
+            } else {                                            /* MSM4/7(1074-1127) */
                 obs_t *dst = &g_basebuf[1 - g_bi];              /* 1つ前のスロットへ復号 */
                 if (rtcm_decode_msm(fr, flen, g_ref, &g_st, dst) == 1) {
                     g_bi = 1 - g_bi;                            /* dstを最新に(=リング前進) */
@@ -126,6 +138,13 @@ int corr_base_ecef(double ecef[3]) {
     if (!g_ecef_ok) return 0;
     ecef[0]=g_ecef[0]; ecef[1]=g_ecef[1]; ecef[2]=g_ecef[2];
     return 1;
+}
+
+void corr_fill_eph(nav_t *nav) {
+    for (int k = 0; k < g_nbeph; k++) {
+        int s = g_beph[k].sat;
+        if (s >= 1 && s <= MAXSAT && nav->eph[s-1].sat == 0) nav->eph[s-1] = g_beph[k];
+    }
 }
 
 int corr_get_base_at(gtime_t t, double maxage, obs_t *out) {

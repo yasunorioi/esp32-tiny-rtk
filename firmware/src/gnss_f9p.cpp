@@ -144,7 +144,7 @@ int gnss_get_obs(obs_t *out) {
     return 1;
 }
 
-const nav_t *gnss_nav(void) { return &g_nav; }
+nav_t *gnss_nav(void) { return &g_nav; }
 
 void gnss_get_stat(gnss_stat_t *o, bool reset) {
     o->bytes=cBytes; o->rawx=cRawx; o->sfrbx=cSfrbx; o->nmea=cNmea;

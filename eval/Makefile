@@ -45,3 +45,8 @@ test_basegap: test_basegap.c $(IO) $(CORE)
 # stage2: 長断時のrover単独coast(TDCP)試作
 test_coast: test_coast.c $(IO) $(CORE)
 	$(CC) $(CFLAGS) -I../core -I../io test_coast.c $(IO) $(CORE) $(LDLIBS) -o test_coast
+
+# RTCM暦復号(io/rtcm_nav)を convbin の RINEX NAV と差分検証
+test_rtcmnav: test_rtcmnav.c rinex.c ../io/rtcm_nav.c ../io/bits.c ../core/rtk_sat.c ../core/rtk_math.c
+	$(CC) $(CFLAGS) -I../core -I../io test_rtcmnav.c rinex.c ../io/rtcm_nav.c ../io/bits.c \
+		../core/rtk_sat.c ../core/rtk_math.c $(LDLIBS) -o test_rtcmnav
