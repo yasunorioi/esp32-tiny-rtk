@@ -13,6 +13,10 @@
 
 #include "rtk_types.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     rtkopt_t opt;
     double   rb[3];          /* 基準局ECEF [m] (既知) */
@@ -41,5 +45,9 @@ void     rtk_init(rtk_t *rtk, const rtkopt_t *opt, const double *base_ecef);
 /* 1エポック処理。戻り値 = sol.stat (SOLQ_*)。 */
 int      rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
                      const nav_t *nav);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* RTK_H */

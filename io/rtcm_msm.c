@@ -118,10 +118,10 @@ int rtcm_decode_msm4(const uint8_t *frame, int len, gtime_t ref, rtcm_obs_t *st,
     for (int j = 0; j < nsat; j++) { int rm = getbitu(frame, i, 10); i += 10; if (r[j] != 0.0) r[j] += rm * P2_10 * RANGE_MS; }
 
     /* ---- 信号データ(cell単位, field-major) ---- */
-    double pr[64], cp[64]; int half[64], cnr[64];
+    double pr[64], cp[64]; int lock[64], half[64], cnr[64];
     for (int j = 0; j < ncell; j++) { int v = getbits(frame, i, 15); i += 15; pr[j] = (v != -16384)   ? v * P2_24 * RANGE_MS : -1e16; }
     for (int j = 0; j < ncell; j++) { int v = getbits(frame, i, 22); i += 22; cp[j] = (v != -2097152) ? v * P2_29 * RANGE_MS : -1e16; }
-    i += 4 * ncell;                        /* lock time: slip判定は未実装(locktime履歴要) */
+    for (int j = 0; j < ncell; j++) { lock[j] = getbitu(frame, i, 4); i += 4; }   /* lock-time indicator */
     for (int j = 0; j < ncell; j++) { half[j] = getbitu(frame, i, 1); i += 1; }
     for (int j = 0; j < ncell; j++) { cnr[j]  = getbitu(frame, i, 6); i += 6; }
 
@@ -139,10 +139,18 @@ int rtcm_decode_msm4(const uint8_t *frame, int len, gtime_t ref, rtcm_obs_t *st,
     }
     st->obs.time = g; st->have = 1;
 
-    /* ---- obs へ格納(civil優先で band ごとに1信号) ---- */
-    int prio_band[MAXOBS][NFREQ];          /* その(sat,band)に採用済み信号のattr優先度 */
-    /* 既存エントリの優先度は再構成が面倒なので、同frame内のみ比較。異frame(別sys)はsat重複しない */
-    for (int a = 0; a < MAXOBS; a++) for (int b = 0; b < NFREQ; b++) prio_band[a][b] = 99;
+    /* ---- band ごとに1信号を sigmask から固定選択 ----
+     * RTKLIB sigindex / eval/rinex.c と同じく「ストリーム単位で band ごとに1コードへ統一」する。
+     * 衛星ごとに最良コードを選ぶ(civil優先の per-sat)と、ある衛星は L2CL・別の衛星は L2CM…と
+     * 混在し、rover(単一コード)との DD で L2C 成分食い違い→整数が解けず結合比検定が落ちる。
+     * sigmask(全衛星共通の信号集合)から band ごとに最良 attr のコードを1つ固定すれば、
+     * その band に該当コードが無い衛星は欠測(=rinex.c と一致)になり DD が清潔に保たれる。 */
+    int bandsig[NFREQ], bandprio[NFREQ];
+    for (int f = 0; f < NFREQ; f++) { bandsig[f] = -1; bandprio[f] = 99; }
+    for (int sk = 0; sk < nsig; sk++) {
+        int prio, band = code_band(row, msm_sig(sys, sigs[sk]), &prio);
+        if (band >= 0 && prio < bandprio[band]) { bandprio[band] = prio; bandsig[band] = sk; }
+    }
 
     int cellj = 0;
     for (int si = 0; si < nsat; si++) {
@@ -153,16 +161,18 @@ int rtcm_decode_msm4(const uint8_t *frame, int len, gtime_t ref, rtcm_obs_t *st,
             if (!cell[sk + si * nsig]) continue;
             int j = cellj++;
             if (idx < 0) continue;
-            int prio, band = code_band(row, msm_sig(sys, sigs[sk]), &prio);
-            if (band < 0) continue;
-            if (prio >= prio_band[idx][band]) continue;   /* 既採用の方がcivil優先 */
+            int dummy, band = code_band(row, msm_sig(sys, sigs[sk]), &dummy);
+            if (band < 0 || bandsig[band] != sk) continue;   /* その band の固定コードのみ採用 */
             obsd_t *d = &st->obs.data[idx];
             double wl = CLIGHT / sat2freq(sat, band);
             if (r[si] != 0.0 && pr[j] > -1e12) d->P[band] = r[si] + pr[j];
             if (r[si] != 0.0 && cp[j] > -1e12 && wl > 0.0) d->L[band] = (r[si] + cp[j]) / wl;
             d->SNR[band] = (uint8_t)cnr[j];
-            d->LLI[band] = (uint8_t)(half[j] ? 2 : 0);     /* half-cycle未確定。slipはlocktime履歴で別途 */
-            prio_band[idx][band] = prio;
+            /* サイクルスリップ: lock-time indicator が減少/両0 なら slip(RTKLIB lossoflock)。bit1=half-cycle未確定 */
+            int lk = lock[j], prev = st->lock[sat-1][band];
+            int slip = (!lk && !prev) || (lk < prev);
+            st->lock[sat-1][band] = (uint8_t)lk;
+            d->LLI[band] = (uint8_t)((slip ? 1 : 0) | (half[j] ? 2 : 0));
         }
     }
     return emitted;

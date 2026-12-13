@@ -4,6 +4,10 @@
 #ifndef RTK_MATH_H
 #define RTK_MATH_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* ---- ベクトル(3次元) ---- */
 double dot3(const double *a, const double *b);
 double norm3(const double *a);
@@ -29,5 +33,9 @@ void   pos2ecef(const double *pos, double *r);
 void   xyz2enu(const double *pos, double *E);
 /* ECEF差分ベクトル r[3] を pos地点のENU e[3] へ */
 void   ecef2enu(const double *pos, const double *r, double *e);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* RTK_MATH_H */

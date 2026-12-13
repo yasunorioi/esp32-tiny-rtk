@@ -56,7 +56,10 @@ typedef double fp_t;
 #define MAXSAT      (NSAT_GPS+NSAT_GAL+NSAT_QZS+NSAT_BDS)   /* =141 */
 
 #define NFREQ       3                      /* 使用周波数数 (L1 + L2/E5b + L5/E5a) */
-#define MAXOBS      MAXSAT                 /* 1エポック最大観測数 */
+#ifndef MAXOBS
+#define MAXOBS      MAXSAT                 /* 1エポック最大観測数。メモリ制約機では -DMAXOBS=60 等に下げる
+                                             (実観測~30sat。obs_t∝MAXOBS で常駐数面分効く) */
+#endif
 
 /* EKF状態: [rover ECEF x,y,z] + [DD整数アンビギュイティ(フロート)] */
 #define NP          3                      /* 位置状態数 */

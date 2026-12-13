@@ -33,3 +33,4 @@ eval/test_sfrbx
 eval/eval_rtk_prof
 gmon.out
 eval/test_msm
+eval/test_e2e

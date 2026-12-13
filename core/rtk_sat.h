@@ -4,6 +4,10 @@
 
 #include "rtk_types.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* 衛星連番(satno)とシステム/PRNの相互変換 */
 int    satno(int sys, int prn);          /* 失敗0 */
 int    satsys(int sat, int *prn);        /* satのシステムを返しprnを設定 */
@@ -17,5 +21,9 @@ int    eph2pos(const eph_t *eph, gtime_t t, double *rs, double *dts);
 
 /* rover ECEF位置 rr[3] から見た衛星 rs[3] の方位角/仰角 azel[2]={az,el}[rad] */
 void   sat_azel(const double *rr, const double *rs, double *azel);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* RTK_SAT_H */

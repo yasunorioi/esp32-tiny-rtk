@@ -17,8 +17,9 @@ extern "C" {
 
 /* MSM の複数メッセージ(同一epochのGPS/GAL/QZS)を1つのobsに束ねる累積状態 */
 typedef struct {
-    obs_t obs;     /* 累積中epoch */
-    int   have;    /* obs に有効epochが入っているか */
+    obs_t   obs;                 /* 累積中epoch */
+    int     have;                /* obs に有効epochが入っているか */
+    uint8_t lock[MAXSAT][NFREQ]; /* 前epochの lock-time indicator(RTKLIB lossoflockでスリップ判定) */
 } rtcm_obs_t;
 
 /* MSM4 フレームを復号。ref=tow→週解決用の概略時刻(rover現在時刻など、週だけ使う)。
