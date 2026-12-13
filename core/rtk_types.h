@@ -138,6 +138,7 @@ typedef struct {
     int    nfreq;             /* 使用周波数数 (1..NFREQ=3) */
     int    dynamic;           /* 0=static,1=kinematic */
     int    slip_gfmw;         /* 0=LLIのみ, 1=GF/MW独立スリップ検出も有効(既定0) */
+    int    hold_ar;           /* 1=FIXホールド(検証済み整数を保持しLAMBDAを低レート化)。既定1。0で毎epochフルAR */
 } rtkopt_t;
 
 #endif /* RTK_TYPES_H */

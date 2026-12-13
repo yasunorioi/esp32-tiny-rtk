@@ -151,6 +151,7 @@ rtkopt_t rtk_default_opt(void) {
     o.navsys=SYS_GPS|SYS_GAL|SYS_QZS|SYS_BDS; o.nfreq=2; o.dynamic=1;
     o.slip_gfmw=0;   /* GF/MWスリップ検出は既定OFF(LLIのみ)。静止では比検定/残差検証と役割重複。
                         3周波kinematic/瞬時fixでの誤整数防止に効くので用途に応じ1に */
+    o.hold_ar=1;     /* FIXホールド既定ON */
     return o;
 }
 
@@ -471,6 +472,29 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
         for (int si=0;si<4;si++) rtk->refprev[si]=refsat[si];
         return sol->stat; }
 
+    /* ---- FIXホールド可否: 検証済み整数を保ちLAMBDA/EKFを低レート化(mosaic流AR分離) ----
+     * 条件: ホールド有効 & 非再初期化 & 参照衛星不変 & 全DDの両スロットが継続(スリップ/新規でない)
+     *       & 全DDに保持整数がある。どれか欠けたらフルARへ落ちる。 */
+    int can_hold = 0;
+    if (opt->hold_ar && rtk->hold_valid && !reinit_all) {
+        can_hold = 1;
+        for (int si = 0; si < 4; si++)
+            if (refsat[si] != rtk->refprev[si]) { can_hold = 0; break; }
+        for (int k = 0; k < nDD && can_hold; k++) {
+            if (src[dd[k].ss] < 0 || src[dd[k].sr] < 0) { can_hold = 0; break; }
+            int found = -1;
+            for (int h = 0; h < rtk->hold_n; h++)
+                if (rtk->hold_sat[h]==dd[k].sat && rtk->hold_ref[h]==dd[k].ref
+                    && rtk->hold_frq[h]==dd[k].frq) { found = h; break; }
+            if (found < 0) { can_hold = 0; break; }
+            intDD[k] = rtk->hold_N[found];
+        }
+    }
+
+    int skip_ekf = can_hold && opt->hold_ar >= 2;  /* 2=EKFも省く(攻め) / 1=LAMBDAのみ省く(安全) */
+    int nfix = 0; double ratio = 0.0;
+
+  if (!skip_ekf) {
     /* ---- EKF観測更新(位相+符号 DD) ---- */
     int m = 0;
     for (int k = 0; k < nDD; k++) {
@@ -502,7 +526,9 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
         sol->stat = SOLQ_FLOAT;
         sol->ns = (uint8_t)(nDD + 1);
     }
+  }
 
+  if (!can_hold) {
     /* ---- 整数化: LAMBDA + 部分アンビ解決(partial AR) ----
      * まず全DDで比検定。通らなければ float分散(QDD対角)が最大のDDから1本ずつ落として再探索し、
      * 比検定が通る最大の部分集合をfixする。疎なL5や偏ったBDSが全体を道連れにするのを防ぐ。*/
@@ -512,8 +538,7 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
         QDD[k*nDD+l] = rtk->P[sk*nx+sl] - rtk->P[sk*nx+rl] - rtk->P[rk*nx+sl] + rtk->P[rk*nx+rl];
     }
     for (int k = 0; k < nDD; k++) aractive[k] = 1;
-    int nact = nDD, nfix = 0;
-    double ratio = 0.0;
+    int nact = nDD;
     while (nact >= MIN_FIXDD) {
         int idx[MAXAMB], m = 0;
         for (int k = 0; k < nDD; k++) if (aractive[k]) idx[m++] = k;
@@ -534,6 +559,16 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
         if (worst < 0) break;
         aractive[worst] = 0; nact--;
     }
+  } else {
+    /* ---- ホールド経路: EKF/LAMBDAをスキップし保持整数で位置伝播のみ ---- */
+    nfix = nDD;
+    for (int k = 0; k < nDD; k++) fixidx[k] = k;
+    ratio = opt->ratio_min;
+    sol->stat = SOLQ_FLOAT;                 /* 下の固定WLS検証でFIXへ格上げ */
+    sol->ns = (uint8_t)(nDD + 1);
+    for (int k = 0; k < 3; k++) sol->rr[k] = rtk->x[k];
+    rtk->hold_age++;
+  }
     sol->ratio = (float)ratio;
     if (nfix >= MIN_FIXDD) {
         double xf[3] = { rtk->x[0], rtk->x[1], rtk->x[2] };
@@ -570,6 +605,22 @@ int rtk_process(rtk_t *rtk, const obs_t *rover, const obs_t *base,
             for (int k = 0; k < 3; k++) sol->rr[k] = xf[k];
             sol->stat = SOLQ_FIX;
             sol->ns = (uint8_t)nfix;
+            /* 検証通過 → 整数を(sat,ref,frq)でホールド保存。次epoch以降LAMBDA/EKFを省く */
+            if (opt->hold_ar) {
+                rtk->hold_n = 0;
+                for (int i = 0; i < nfix; i++) {
+                    int k = fixidx[i];
+                    rtk->hold_sat[rtk->hold_n] = dd[k].sat;
+                    rtk->hold_ref[rtk->hold_n] = dd[k].ref;
+                    rtk->hold_frq[rtk->hold_n] = dd[k].frq;
+                    rtk->hold_N[rtk->hold_n]   = intDD[k];
+                    rtk->hold_n++;
+                }
+                rtk->hold_valid = 1;
+            }
+        } else if (can_hold) {
+            /* ホールド中に残差検証が落ちた(未検出スリップ等) → ホールド破棄し次epochフルAR */
+            rtk->hold_valid = 0; rtk->hold_age = 0;
         }
     }
 

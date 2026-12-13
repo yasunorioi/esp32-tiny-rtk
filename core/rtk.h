@@ -33,6 +33,16 @@ typedef struct {
     double   cs_mw[MAXSAT][NFREQ];  /* 単一差分 Melbourne-Wübbena WLアンビの走行平均 [cycle] */
     uint8_t  cs_n[MAXSAT][NFREQ];   /* MW走行平均のサンプル数(上限MW_NMAX<255) */
     uint8_t  cs_ok[MAXSAT][NFREQ];  /* 前値が有効か(連続性あり) */
+
+    /* --- FIXホールド(AR低レート化): 検証済みDD整数を(sat,ref,frq)で保持。
+     *     スリップ/参照衛星変化が無い限り LAMBDA/EKF を回さず固定WLSで位置伝播のみ。 --- */
+    int      hold_valid;                 /* 保持整数が有効か */
+    int      hold_n;                     /* 保持DD数 */
+    int      hold_sat[MAXAMB];
+    int      hold_ref[MAXAMB];
+    int      hold_frq[MAXAMB];
+    double   hold_N[MAXAMB];             /* DD固定整数 [cycle] */
+    int      hold_age;                   /* ホールド継続epoch数 */
 } rtk_t;
 
 rtkopt_t rtk_default_opt(void);

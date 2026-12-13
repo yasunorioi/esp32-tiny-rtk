@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 199309L   /* clock_gettime/CLOCK_MONOTONIC (c99では要明示) */
 /* eval_rtk.c : coreエンジンをRINEX実データで回し、RTKLIB真値と突き合わせる評価ドライバ
  *
  * 使い方:
@@ -8,6 +9,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
+
+/* rtk_process 1回の所要時間計測(host, 単調時計) */
+static double now_us(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec*1e6 + t.tv_nsec*1e-3;
+}
 #include "../core/rtk_types.h"
 #include "../core/rtk_math.h"
 #include "../core/rtk.h"
@@ -51,9 +59,18 @@ int main(int argc, char **argv) {
     if (getenv("RTK_STATIC")) { opt.proc_pos = 1e-3; opt.dynamic = 0; printf("[静的モード proc_pos=%.0e]\n", opt.proc_pos); }
     if (getenv("RATIO_MIN")) { opt.ratio_min = atof(getenv("RATIO_MIN")); printf("[ratio_min=%.1f]\n", opt.ratio_min); }
     if (getenv("CSDET")) { opt.slip_gfmw = 1; printf("[GF/MWサイクルスリップ検出 有効]\n"); }
+    if (getenv("HOLD")) { opt.hold_ar = atoi(getenv("HOLD")); printf("[FIXホールド hold_ar=%d]\n", opt.hold_ar); }
     int instant = getenv("INSTANT") ? 1 : 0;   /* 1=毎エポック再初期化(EKF履歴なし=瞬時fix評価) */
     if (instant) printf("[瞬時モード: 各エポックをEKF履歴なしで単独解(EWLカスケードの比較基準)]\n");
     rtk_t rtk; rtk_init(&rtk, &opt, basepos);
+
+    /* ---- 実機replay用キャプチャ(CAPTURE=path)。navは1本だけ, obsは有効分のみ詰める ---- */
+    FILE *cap = getenv("CAPTURE") ? fopen(getenv("CAPTURE"), "wb") : NULL;
+    int capN = 0, capMax = getenv("CAPMAX") ? atoi(getenv("CAPMAX")) : 60;
+    long capCountPos = 0;
+    /* ---- REPEAT: 同一シーケンスを繰返しプロファイル用に長時間化 ---- */
+    int REP = getenv("REPEAT") ? atoi(getenv("REPEAT")) : 1;
+    int quiet = (REP > 1 || cap) ? 1 : 0;
 
     int nep=0, nfix=0, nflt=0, nsingle=0, nnone=0;
     double sumh2=0, sumv2=0, maxh=0, maxv=0;      /* FIXのENU誤差統計 */
@@ -62,9 +79,12 @@ int main(int argc, char **argv) {
     int nfalse=0;                                 /* 偽FIX(FIXなのに水平>5cm) */
     long nslip=0; int nslip_ep=0;                 /* GF/MW検出スリップ: 総数/検出エポック数 */
     double fx=0, fy=0, fz=0, fx2=0, fy2=0, fz2=0; /* FIX解の自己散布(真値非依存) */
+    double tsum=0, tmax=0, tmin=1e18; long tn=0;  /* rtk_process 計時[µs] */
 
     obs_t rovobs;
-    while (rinex_read_epoch(&rov, &rovobs)) {
+    for (int rep = 0; rep < REP; rep++) {
+      if (rep > 0) { rinex_close_obs(&rov); rinex_open_obs(rover_path, &rov); rtk_init(&rtk, &opt, basepos); }
+      while (rinex_read_epoch(&rov, &rovobs)) {
         /* 同時刻のbaseエポックを探す(±0.5s) */
         int bi = -1;
         for (int i = 0; i < nbase; i++) {
@@ -76,8 +96,32 @@ int main(int argc, char **argv) {
         nep++;
 
         nav_t nav; rinex_build_nav(&store, rovobs.time, &nav);
+
+        /* replayキャプチャ: [magic][nav_t][int N] のあと, epochごとに
+         *   [gtime rover.time][int n][obsd×n][gtime base.time][int n][obsd×n] */
+        int capSkip = getenv("CAPSKIP") ? atoi(getenv("CAPSKIP")) : 0;
+        if (cap && rep == 0 && nep > capSkip && capN < capMax) {
+            if (capN == 0) {
+                uint32_t magic = 0x52544B31u; /* "RTK1" */
+                fwrite(&magic, 4, 1, cap);
+                fwrite(&nav, sizeof(nav), 1, cap);
+                capCountPos = ftell(cap); int z = 0; fwrite(&z, 4, 1, cap);
+            }
+            obs_t *bo = &base_epochs[bi];
+            fwrite(&rovobs.time, sizeof(gtime_t), 1, cap); fwrite(&rovobs.n, 4, 1, cap);
+            fwrite(rovobs.data, sizeof(obsd_t), rovobs.n, cap);
+            fwrite(&bo->time, sizeof(gtime_t), 1, cap); fwrite(&bo->n, 4, 1, cap);
+            fwrite(bo->data, sizeof(obsd_t), bo->n, cap);
+            capN++;
+        }
+
         if (instant) rtk_init(&rtk, &opt, basepos);   /* 履歴を毎回捨てる */
+        double _t0 = now_us();
         int stat = rtk_process(&rtk, &rovobs, &base_epochs[bi], &nav);
+        double _dt = now_us() - _t0;
+        tsum += _dt; tn++;
+        if (_dt > tmax) tmax = _dt;
+        if (_dt < tmin) tmin = _dt;
         if (rtk.sol.nslip) { nslip += rtk.sol.nslip; nslip_ep++; }
 
         double d[3] = { rtk.sol.rr[0]-truth[0], rtk.sol.rr[1]-truth[1], rtk.sol.rr[2]-truth[2] };
@@ -90,7 +134,7 @@ int main(int argc, char **argv) {
             if (herr > maxh) maxh = herr;
             if (verr > maxv) maxv = verr;
             if (herr > 0.05) { nfalse++;          /* 偽FIX候補 */
-                printf("  [偽FIX] ep%03d ns(fix)=%d ratio=%.1f H=%.3f V=%.3f\n",
+                if (!quiet) printf("  [偽FIX] ep%03d ns(fix)=%d ratio=%.1f H=%.3f V=%.3f\n",
                        nep, rtk.sol.ns, rtk.sol.ratio, herr, verr); }
             /* 真値からの偏差(小さい値)で累積し桁落ちを回避 */
             fx+=d[0]; fy+=d[1]; fz+=d[2];
@@ -100,11 +144,18 @@ int main(int argc, char **argv) {
         else if (stat == SOLQ_SINGLE) { nsingle++; }
         else                          { nnone++; }
 
-        if (nep <= 5 || nep%50 == 0)
+        if (!quiet && (nep <= 5 || nep%50 == 0))
             printf("  ep%03d stat=%d ns=%2d ratio=%5.1f  E=%+.3f N=%+.3f U=%+.3f  H=%.3f V=%.3f\n",
                    nep, stat, rtk.sol.ns, rtk.sol.ratio, enu[0], enu[1], enu[2], herr, verr);
+      }
     }
     rinex_close_obs(&rov); rinex_close_obs(&bas);
+    if (cap) { fseek(cap, capCountPos, SEEK_SET); fwrite(&capN, 4, 1, cap); fclose(cap);
+               printf("[CAPTURE] %d エポックを書き出し\n", capN); }
+
+    printf("\n==== 計時 (rtk_process 1回, host) ====\n");
+    if (tn) printf("エポック %ld : 平均 %.1f µs  最小 %.1f µs  最大 %.1f µs  (合計 %.2f ms)\n",
+                   tn, tsum/tn, tmin, tmax, tsum/1e3);
 
     printf("\n==== 評価結果 (対RTKLIB真値) ====\n");
     printf("エポック総数 %d : FIX %d (%.1f%%)  FLOAT %d  SINGLE %d  NONE %d\n",
