@@ -20,15 +20,18 @@ static int ubx_sys(int gnssId) {
 }
 
 /* (gnssId,sigId) → band 添字(0..NFREQ-1)。未使用信号は -1。
- * GPS : 0=L1C/A(b0), 3=L2CL 4=L2CM(b1)
- * GAL : 0=E1C 1=E1B(b0), 5=E5bI 6=E5bQ(b1)
- * QZS : 0=L1C/A(b0), 4=L2CM 5=L2CL(b1)
- * (F9Pは L5 を出さないため band2 は自然に空のまま) */
+ * u-blox UBX-RXM-RAWX の sigId 表(M9/F9/F10共通)に基づき、F9P(L1/L2)と F10N(L1/L5)の
+ * 両方を1枚でカバー。受信機がどの信号を出すかに依らずマップ=受信機非依存:
+ *   band0=L1系, band1=L2/E5b系, band2=L5/E5a系(1176.45MHz)
+ * GPS : 0=L1C/A(b0), 3=L2CL 4=L2CM(b1), 6=L5I 7=L5Q(b2)
+ * GAL : 0=E1C 1=E1B(b0), 5=E5bI 6=E5bQ(b1), 3=E5aI 4=E5aQ(b2)
+ * QZS : 0=L1C/A(b0), 4=L2CM 5=L2CL(b1), 8=L5I 9=L5Q(b2)
+ * (F9Pは L2 のみ=band1, F10Nは L5 のみ=band2 を出す。他方は自然に空) */
 static int ubx_band(int gnssId, int sigId) {
     switch (gnssId) {
-        case 0: return (sigId==0) ? 0 : ((sigId==3||sigId==4) ? 1 : -1);
-        case 2: return (sigId==0||sigId==1) ? 0 : ((sigId==5||sigId==6) ? 1 : -1);
-        case 5: return (sigId==0) ? 0 : ((sigId==4||sigId==5) ? 1 : -1);
+        case 0: return (sigId==0) ? 0 : ((sigId==3||sigId==4) ? 1 : ((sigId==6||sigId==7) ? 2 : -1));
+        case 2: return (sigId==0||sigId==1) ? 0 : ((sigId==5||sigId==6) ? 1 : ((sigId==3||sigId==4) ? 2 : -1));
+        case 5: return (sigId==0) ? 0 : ((sigId==4||sigId==5) ? 1 : ((sigId==8||sigId==9) ? 2 : -1));
         default: return -1;
     }
 }
