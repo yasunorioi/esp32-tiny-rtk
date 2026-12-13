@@ -29,7 +29,10 @@ void corr_get_stat(corr_stat_t *out, bool reset);   /* 集計取得(resetで窓�
 
 /* MSM の tow→週解決に使う基準時刻(rover現在時刻)を設定。epochごとに main が渡す。 */
 void corr_set_ref_time(gtime_t t);
-/* 直近に復号完了した基準局観測を out に、ARP座標を ecef[3] に。新規epochがあれば 1、無ければ 0。 */
-int  corr_get_obs(obs_t *out, double ecef[3]);
+/* 基準局ARPのECEFが既知(1005/1006受信済)なら ecef[3] に入れて 1、未取得なら 0。 */
+int  corr_base_ecef(double ecef[3]);
+/* 直近2つのbase epochから t時刻へ外挿した基準局観測を out に。得られれば 1(base<rover/
+ * 軽遅延を短地平線externalで橋渡し)。base無/古すぎ(age>maxage)/外挿不能なら 0。 */
+int  corr_get_base_at(gtime_t t, double maxage, obs_t *out);
 
 #endif /* CORR_H */

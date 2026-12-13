@@ -16,9 +16,8 @@
 
 static rtk_t  rtk;                  /* EKF状態(大きいので常駐) */
 static bool   rtkReady = false;     /* base ECEF を得て rtk_init 済 */
-static obs_t  baseObs;              /* 直近の基準局観測 */
-static bool   baseValid = false;
 static double baseEcef[3] = {0,0,0};
+#define BASE_MAXAGE 1.5             /* base短地平線外挿の有効age上限[s](eval実測の安全域) */
 
 /* 直近解の要約(1Hz表示用) */
 static int    solStat = SOLQ_NONE, solNs = 0;
@@ -41,48 +40,35 @@ void setup() {
     Serial.println("---- RTK開始 ----");
 }
 
-/* rover と base の最新エポックが同時刻で揃ったら処理(到着順に依存しない)。
- * 実時間では base(NTRIP)が rover より1epoch程度遅れて届くため、両方を控えて
- * nominal秒が一致した組を1回だけ rtk_process する。 */
-static obs_t   roLatest;             /* 直近 rover 観測 */
-static bool    roValid = false;
-static gtime_t lastProc = {0, -1.0}; /* 最後に処理した rover 時刻(二重処理防止) */
-
-static void try_rtk(void) {
-    if (!rtkReady || !roValid || !baseValid) return;
-    if (fabs(gtime_diff(roLatest.time, baseObs.time)) >= 0.5) return;   /* 同epochでない */
-    if (gtime_diff(roLatest.time, lastProc) == 0.0) return;             /* 既に処理済 */
-    solStat  = rtk_process(&rtk, &roLatest, &baseObs, gnss_nav());
-    solNs    = rtk.sol.ns;
-    solRatio = rtk.sol.ratio;
-    ecef2pos(rtk.sol.rr, solLLH);
-    lastProc = roLatest.time;
-}
-
 void loop() {
     static uint32_t tStat = 0;
+    static obs_t roLatest;           /* 直近 rover 観測(大きいので static) */
+    static obs_t bnow;               /* rover時刻へ外挿した基準局観測 */
     static int   roN = 0;
     gnss_service();
     corr_service();
 
-    /* 基準局観測/座標が来たら控え、ECEF取得済みなら rtk を初期化し、マッチ試行 */
-    if (corr_get_obs(&baseObs, baseEcef)) {
-        baseValid = true;
-        if (!rtkReady && (baseEcef[0]!=0.0 || baseEcef[1]!=0.0)) {
-            rtkopt_t opt = rtk_default_opt();
-            opt.navsys = SYS_GPS|SYS_GAL|SYS_QZS;   /* BDS除外 */
-            opt.nfreq  = NFREQ;
-            rtk_init(&rtk, &opt, baseEcef);
-            rtkReady = true;
-        }
-        try_rtk();                   /* base到着側からもマッチ(baseはroverより遅れて届く) */
+    /* base ECEF(1005/1006)を得たら rtk を一度だけ初期化 */
+    if (!rtkReady && corr_base_ecef(baseEcef)) {
+        rtkopt_t opt = rtk_default_opt();
+        opt.navsys = SYS_GPS|SYS_GAL|SYS_QZS;   /* BDS除外 */
+        opt.nfreq  = NFREQ;
+        rtk_init(&rtk, &opt, baseEcef);
+        rtkReady = true;
     }
 
-    /* rover の新エポックで: 週をcorrへ渡し、控えてマッチ試行 */
+    /* rover 新エポック: 週をcorrへ渡し、rover時刻へ外挿した base で rtk_process。
+     * base は NTRIP で ~1epoch 遅れ&1Hz<rover なので、短地平線外挿(≤BASE_MAXAGE)で橋渡し。
+     * base が古すぎ/未着(外挿不能)なら今は解を更新しない(=stage2 rover単独coastは後続)。 */
     if (gnss_get_obs(&roLatest)) {
-        roN = roLatest.n; roValid = true;
+        roN = roLatest.n;
         corr_set_ref_time(roLatest.time);
-        try_rtk();
+        if (rtkReady && corr_get_base_at(roLatest.time, BASE_MAXAGE, &bnow)) {
+            solStat  = rtk_process(&rtk, &roLatest, &bnow, gnss_nav());
+            solNs    = rtk.sol.ns;
+            solRatio = rtk.sol.ratio;
+            ecef2pos(rtk.sol.rr, solLLH);
+        }
     }
 
     uint32_t now = millis();

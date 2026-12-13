@@ -27,6 +27,7 @@
 #include "../io/ubx_rawx.h"
 #include "../io/ubx_sfrbx.h"
 #include "../io/rtcm_msm.h"
+#include "../io/base_coast.h"
 #include "../io/bits.h"
 
 static uint8_t *read_file(const char *p, long *n) {
@@ -47,35 +48,7 @@ static nav_t nav;
 static eph_t estore[4096]; static int nstore = 0;
 static rawx_state_t rst; static sfrbx_state_t sst; static rtcm_obs_t bst;
 
-/* ---- base観測の時刻外挿(試作) ----
- * 直近2つの利用可能base b0(最新<=target)・b1(その前)から各sat/bandのレートを finite-diff し
- * target時刻へ線形外挿。P/Lとも rate が取れた(両epoch有効・スリップ無・妥当間隔)ものだけ出力。
- * rate が取れない観測は除外(stale値のZOHは擬似距離800m/位相4000cyc級の誤差で有害)。 */
-static void base_extrap(const obs_t *b0, const obs_t *b1, gtime_t target, double maxage, obs_t *out) {
-    out->time = target; out->n = 0;
-    double age = gtime_diff(target, b0->time);
-    if (age < -0.6 || age > maxage) return;              /* b0が未来 or 古すぎ */
-    for (int i = 0; i < b0->n; i++) {
-        const obsd_t *d0 = &b0->data[i];
-        const obsd_t *d1 = NULL;
-        for (int j = 0; j < b1->n; j++) if (b1->data[j].sat == d0->sat) { d1 = &b1->data[j]; break; }
-        double dtb = d1 ? gtime_diff(b0->time, b1->time) : 0.0;
-        int rate_ok = d1 && dtb > 0.1 && dtb < 3.0;      /* finite-diff の基線 */
-        obsd_t *o = &out->data[out->n];
-        memset(o, 0, sizeof(*o)); o->sat = d0->sat; o->time = target;
-        int any = 0;
-        for (int f = 0; f < NFREQ; f++) {
-            if (d0->P[f] != 0.0 && rate_ok && d1->P[f] != 0.0) {
-                o->P[f] = d0->P[f] + (d0->P[f] - d1->P[f]) / dtb * age; any = 1;
-            }
-            if (d0->L[f] != 0.0 && rate_ok && d1->L[f] != 0.0 && !(d0->LLI[f] & 1) && !(d1->LLI[f] & 1)) {
-                o->L[f] = d0->L[f] + (d0->L[f] - d1->L[f]) / dtb * age;
-                o->LLI[f] = d0->LLI[f];
-            }
-        }
-        if (any) out->n++;
-    }
-}
+/* base観測の時刻外挿は io/base_coast.c (base_extrap) を共有=ファームと同一コード */
 
 static void build_nav(gtime_t t, nav_t *navsel) {
     memset(navsel, 0, sizeof(*navsel));

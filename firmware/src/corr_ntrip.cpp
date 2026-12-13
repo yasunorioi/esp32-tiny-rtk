@@ -14,6 +14,8 @@
 #include "board.h"
 #include "corr.h"
 #include "rtcm_msm.h"     /* MSM4→base obs_t, 1005/1006→ECEF (io/) */
+#include "base_coast.h"   /* base_extrap (io/。短地平線外挿) */
+#include "rtk_sat.h"      /* gtime_diff */
 #include "bits.h"         /* crc24q (io/。共有実装) */
 #include "secrets.h"
 
@@ -29,10 +31,11 @@ static corr_msg_t cTypes[12]; static int cN=0;
 /* ---- RTCM3 フレーミング ---- */
 static uint8_t  fr[1040]; static int fpos=0, flen=0;
 
-/* ---- MSM4/1006 復号状態 ---- */
+/* ---- MSM4/1006 復号状態(外挿用に base を2-deep保持) ---- */
 static rtcm_obs_t g_st;              /* MSM 複数メッセージを1epochに束ねる累積 */
-static obs_t      g_base;            /* 直近に復号完了した基準局観測 */
-static bool       g_base_fresh=false;
+static obs_t      g_basebuf[2];      /* 2-slotリング: [g_bi]=最新, [1-g_bi]=1つ前(外挿用) */
+static int        g_bi=0;
+static int        g_base_count=0;    /* 完成base epoch総数(>=2で外挿可) */
 static int        g_base_nsat=0;
 static double     g_ecef[3]={0,0,0}; static bool g_ecef_ok=false;
 static gtime_t    g_ref={0,0};       /* tow→週解決の基準(main が rover 時刻を設定) */
@@ -63,8 +66,10 @@ static void feed(uint8_t c) {
             if (type==1005 || type==1006) {                     /* 基準局ARP座標 */
                 if (rtcm_decode_sta(fr, flen, g_ecef)) g_ecef_ok=true;
             } else {                                            /* MSM4(1074/1094/1114) */
-                if (rtcm_decode_msm4(fr, flen, g_ref, &g_st, &g_base) == 1) {
-                    g_base_nsat = g_base.n; g_base_fresh = true;
+                obs_t *dst = &g_basebuf[1 - g_bi];              /* 1つ前のスロットへ復号 */
+                if (rtcm_decode_msm4(fr, flen, g_ref, &g_st, dst) == 1) {
+                    g_bi = 1 - g_bi;                            /* dstを最新に(=リング前進) */
+                    g_base_count++; g_base_nsat = dst->n;
                 }
             }
         }
@@ -117,12 +122,22 @@ void corr_get_stat(corr_stat_t *o, bool reset) {
 
 void corr_set_ref_time(gtime_t t) { g_ref = t; }
 
-int corr_get_obs(obs_t *out, double ecef[3]) {
-    if (!g_base_fresh) return 0;
-    *out = g_base;
+int corr_base_ecef(double ecef[3]) {
+    if (!g_ecef_ok) return 0;
     ecef[0]=g_ecef[0]; ecef[1]=g_ecef[1]; ecef[2]=g_ecef[2];
-    g_base_fresh = false;
     return 1;
+}
+
+int corr_get_base_at(gtime_t t, double maxage, obs_t *out) {
+    if (g_base_count < 1) return 0;
+    const obs_t *b0 = &g_basebuf[g_bi];
+    if (g_base_count < 2) {                 /* 1つ前が無い=外挿不能。同時刻(<0.6s)の生baseのみ */
+        if (fabs(gtime_diff(t, b0->time)) >= 0.6) return 0;
+        *out = *b0;
+    } else {
+        base_extrap(b0, &g_basebuf[1 - g_bi], t, maxage, out);
+    }
+    return out->n >= 4;
 }
 
 #endif /* CORR_NTRIP */
