@@ -9,6 +9,7 @@
 #define P2_10    0.0009765625           /* 2^-10 */
 #define P2_24    5.960464477539063E-08  /* 2^-24 */
 #define P2_29    1.862645149230957E-09  /* 2^-29 */
+#define P2_31    4.656612873077393E-10  /* 2^-31 (MSM7位相) */
 
 /* システム/バンドの目標周波数桁(eval/rinex.c と同一)。band2='5'=L5/E5a。 */
 static const char band_digit[4][NFREQ] = {
@@ -87,18 +88,21 @@ int rtcm_decode_sta(const uint8_t *frame, int len, double *ecef) {
     return 1;
 }
 
-int rtcm_decode_msm4(const uint8_t *frame, int len, gtime_t ref, rtcm_obs_t *st, obs_t *out) {
+int rtcm_decode_msm(const uint8_t *frame, int len, gtime_t ref, rtcm_obs_t *st, obs_t *out) {
     int i = 24, type = getbitu(frame, i, 12); i += 12;
-    int sys;
-    switch (type) {
-        case 1074: sys = SYS_GPS; break;
-        case 1094: sys = SYS_GAL; break;
-        case 1114: sys = SYS_QZS; break;
-        default:   return 0;               /* MSM4以外 / 1124(BDS)等は無視 */
+    int sys, msm7;
+    switch (type) {                        /* MSM4 と MSM7、BDS(1124/1127)は無視 */
+        case 1074: sys = SYS_GPS; msm7 = 0; break;
+        case 1077: sys = SYS_GPS; msm7 = 1; break;
+        case 1094: sys = SYS_GAL; msm7 = 0; break;
+        case 1097: sys = SYS_GAL; msm7 = 1; break;
+        case 1114: sys = SYS_QZS; msm7 = 0; break;
+        case 1117: sys = SYS_QZS; msm7 = 1; break;
+        default:   return 0;
     }
     int row = sys_row(sys);
 
-    /* ---- ヘッダ ---- */
+    /* ---- ヘッダ(MSM4/7共通) ---- */
     if (i + 157 > len * 8) return -1;
     i += 12;                               /* staid */
     double tow = getbitu(frame, i, 30) * 0.001; i += 30;
@@ -110,20 +114,30 @@ int rtcm_decode_msm4(const uint8_t *frame, int len, gtime_t ref, rtcm_obs_t *st,
     uint8_t cell[64];
     int ncell = 0;
     for (int j = 0; j < nsat * nsig; j++) { cell[j] = (uint8_t)getbitu(frame, i++, 1); if (cell[j]) ncell++; }
-    if (i + nsat * 18 + ncell * 48 > len * 8) return -1;
+    int satbits = msm7 ? 36 : 18, cellbits = msm7 ? 80 : 48;
+    if (i + nsat * satbits + ncell * cellbits > len * 8) return -1;
 
-    /* ---- 衛星データ(rough range) ---- */
+    /* ---- 衛星データ(rough range)。MSM7は ext info(4) と phase-range-rate(14) を含む ---- */
     double r[64];
     for (int j = 0; j < nsat; j++) { int rng = getbitu(frame, i, 8); i += 8; r[j] = (rng != 255) ? rng * RANGE_MS : 0.0; }
+    if (msm7) i += 4 * nsat;               /* 拡張衛星情報(GLONASS FCN等) 読み飛ばし */
     for (int j = 0; j < nsat; j++) { int rm = getbitu(frame, i, 10); i += 10; if (r[j] != 0.0) r[j] += rm * P2_10 * RANGE_MS; }
+    if (msm7) i += 14 * nsat;              /* 概位相レート 読み飛ばし(ドップラ未使用) */
 
-    /* ---- 信号データ(cell単位, field-major) ---- */
-    double pr[64], cp[64]; int lock[64], half[64], cnr[64];
-    for (int j = 0; j < ncell; j++) { int v = getbits(frame, i, 15); i += 15; pr[j] = (v != -16384)   ? v * P2_24 * RANGE_MS : -1e16; }
-    for (int j = 0; j < ncell; j++) { int v = getbits(frame, i, 22); i += 22; cp[j] = (v != -2097152) ? v * P2_29 * RANGE_MS : -1e16; }
-    for (int j = 0; j < ncell; j++) { lock[j] = getbitu(frame, i, 4); i += 4; }   /* lock-time indicator */
+    /* ---- 信号データ(cell単位, field-major)。MSM4/7でビット幅・スケール・sentinelが異なる ---- */
+    int    prb  = msm7 ? 20 : 15,          prinv = msm7 ? -524288  : -16384;
+    double prsc = msm7 ? P2_29 : P2_24;
+    int    cpb  = msm7 ? 24 : 22,          cpinv = msm7 ? -8388608 : -2097152;
+    double cpsc = msm7 ? P2_31 : P2_29;
+    int    lkb  = msm7 ? 10 : 4,           cnb  = msm7 ? 10 : 6;
+    double cnsc = msm7 ? 0.0625 : 1.0;
+    double pr[64], cp[64], cnr[64]; int lock[64], half[64];
+    for (int j = 0; j < ncell; j++) { int v = getbits(frame, i, prb); i += prb; pr[j] = (v != prinv) ? v * prsc * RANGE_MS : -1e16; }
+    for (int j = 0; j < ncell; j++) { int v = getbits(frame, i, cpb); i += cpb; cp[j] = (v != cpinv) ? v * cpsc * RANGE_MS : -1e16; }
+    for (int j = 0; j < ncell; j++) { lock[j] = getbitu(frame, i, lkb); i += lkb; }
     for (int j = 0; j < ncell; j++) { half[j] = getbitu(frame, i, 1); i += 1; }
-    for (int j = 0; j < ncell; j++) { cnr[j]  = getbitu(frame, i, 6); i += 6; }
+    for (int j = 0; j < ncell; j++) { cnr[j]  = getbitu(frame, i, cnb) * cnsc; i += cnb; }
+    if (msm7) i += 15 * ncell;             /* 精位相レート 読み飛ばし */
 
     /* ---- epoch 時刻(tow→週をrefで解決) ---- */
     gtime_t g; g.week = ref.week; g.tow = tow;
@@ -171,7 +185,7 @@ int rtcm_decode_msm4(const uint8_t *frame, int len, gtime_t ref, rtcm_obs_t *st,
             /* サイクルスリップ: lock-time indicator が減少/両0 なら slip(RTKLIB lossoflock)。bit1=half-cycle未確定 */
             int lk = lock[j], prev = st->lock[sat-1][band];
             int slip = (!lk && !prev) || (lk < prev);
-            st->lock[sat-1][band] = (uint8_t)lk;
+            st->lock[sat-1][band] = (uint16_t)lk;
             d->LLI[band] = (uint8_t)((slip ? 1 : 0) | (half[j] ? 2 : 0));
         }
     }

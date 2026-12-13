@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
         if(crc24q(rt+i,3+len)!=(((uint32_t)rt[i+3+len]<<16)|((uint32_t)rt[i+3+len+1]<<8)|rt[i+3+len+2])){i++;continue;}
         const uint8_t*fr=rt+i; int flen=3+len+3; int type=getbitu(fr,24,12);
         if(type==1005||type==1006){ if(rtcm_decode_sta(fr,flen,basepos))have_base=1; }
-        else { obs_t out; if(rtcm_decode_msm4(fr,flen,ref,&bst,&out)==1&&nbas<400)bas_ep[nbas++]=out; }
+        else { obs_t out; if(rtcm_decode_msm(fr,flen,ref,&bst,&out)==1&&nbas<400)bas_ep[nbas++]=out; }
         i+=flen; }
     if(bst.have&&nbas<400)bas_ep[nbas++]=bst.obs;
     if(!nrov||!nbas||!have_base){printf("FAIL 復号不足\n");return 1;}

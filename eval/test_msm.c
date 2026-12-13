@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
             if (rtcm_decode_sta(fr, flen, ecef)) have_ecef = 1;
         } else {
             obs_t out;
-            if (rtcm_decode_msm4(fr, flen, ref, &st, &out) == 1)
+            if (rtcm_decode_msm(fr, flen, ref, &st, &out) == 1)
                 cmp_epoch(&out, &ro, &rin, &have, &matched, &nP, &nL, &badP, &badL, &maxdP, &maxdL, &u_only, &r_only);
         }
         i += flen;

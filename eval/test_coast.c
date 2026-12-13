@@ -95,7 +95,7 @@ int main(int argc,char**argv){
         if(crc24q(rt+i,3+l)!=(((uint32_t)rt[i+3+l]<<16)|((uint32_t)rt[i+3+l+1]<<8)|rt[i+3+l+2])){i++;continue;}
         const uint8_t*fr=rt+i;int fl=3+l+3;int ty=getbitu(fr,24,12);
         if(ty==1005||ty==1006){if(rtcm_decode_sta(fr,fl,bp))hb=1;}
-        else{obs_t o;if(rtcm_decode_msm4(fr,fl,ref,&bst,&o)==1&&nbas<400)bas[nbas++]=o;} i+=fl; }
+        else{obs_t o;if(rtcm_decode_msm(fr,fl,ref,&bst,&o)==1&&nbas<400)bas[nbas++]=o;} i+=fl; }
     if(bst.have&&nbas<400)bas[nbas++]=bst.obs;
     if(!nrov||!nbas||!hb){printf("FAIL 復号不足\n");return 1;}
 

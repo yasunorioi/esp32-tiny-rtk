@@ -67,7 +67,7 @@ static void feed(uint8_t c) {
                 if (rtcm_decode_sta(fr, flen, g_ecef)) g_ecef_ok=true;
             } else {                                            /* MSM4(1074/1094/1114) */
                 obs_t *dst = &g_basebuf[1 - g_bi];              /* 1つ前のスロットへ復号 */
-                if (rtcm_decode_msm4(fr, flen, g_ref, &g_st, dst) == 1) {
+                if (rtcm_decode_msm(fr, flen, g_ref, &g_st, dst) == 1) {
                     g_bi = 1 - g_bi;                            /* dstを最新に(=リング前進) */
                     g_base_count++; g_base_nsat = dst->n;
                 }

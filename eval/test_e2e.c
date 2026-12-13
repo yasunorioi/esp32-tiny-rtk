@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
         const uint8_t *fr = rt+i; int flen = 3+len+3;
         int type = getbitu(fr,24,12);
         if (type==1005||type==1006) { if (rtcm_decode_sta(fr,flen,basepos)) have_base=1; }
-        else { obs_t out; if (rtcm_decode_msm4(fr,flen,ref,&bst,&out)==1 && nbas<400) bas_ep[nbas++]=out; }
+        else { obs_t out; if (rtcm_decode_msm(fr,flen,ref,&bst,&out)==1 && nbas<400) bas_ep[nbas++]=out; }
         i += flen;
     }
     if (bst.have && nbas<400) bas_ep[nbas++] = bst.obs;
