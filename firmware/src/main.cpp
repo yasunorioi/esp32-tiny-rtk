@@ -41,14 +41,31 @@ void setup() {
     Serial.println("---- RTK開始 ----");
 }
 
+/* rover と base の最新エポックが同時刻で揃ったら処理(到着順に依存しない)。
+ * 実時間では base(NTRIP)が rover より1epoch程度遅れて届くため、両方を控えて
+ * nominal秒が一致した組を1回だけ rtk_process する。 */
+static obs_t   roLatest;             /* 直近 rover 観測 */
+static bool    roValid = false;
+static gtime_t lastProc = {0, -1.0}; /* 最後に処理した rover 時刻(二重処理防止) */
+
+static void try_rtk(void) {
+    if (!rtkReady || !roValid || !baseValid) return;
+    if (fabs(gtime_diff(roLatest.time, baseObs.time)) >= 0.5) return;   /* 同epochでない */
+    if (gtime_diff(roLatest.time, lastProc) == 0.0) return;             /* 既に処理済 */
+    solStat  = rtk_process(&rtk, &roLatest, &baseObs, gnss_nav());
+    solNs    = rtk.sol.ns;
+    solRatio = rtk.sol.ratio;
+    ecef2pos(rtk.sol.rr, solLLH);
+    lastProc = roLatest.time;
+}
+
 void loop() {
     static uint32_t tStat = 0;
-    static obs_t ro;                 /* 復号済み rover 観測(大きいので static) */
     static int   roN = 0;
     gnss_service();
     corr_service();
 
-    /* 基準局観測/座標が来たら控え、ECEF取得済みなら rtk を初期化 */
+    /* 基準局観測/座標が来たら控え、ECEF取得済みなら rtk を初期化し、マッチ試行 */
     if (corr_get_obs(&baseObs, baseEcef)) {
         baseValid = true;
         if (!rtkReady && (baseEcef[0]!=0.0 || baseEcef[1]!=0.0)) {
@@ -58,19 +75,14 @@ void loop() {
             rtk_init(&rtk, &opt, baseEcef);
             rtkReady = true;
         }
+        try_rtk();                   /* base到着側からもマッチ(baseはroverより遅れて届く) */
     }
 
-    /* rover の新エポックで: 週をcorrへ渡し、同時刻baseがあれば rtk_process */
-    if (gnss_get_obs(&ro)) {
-        roN = ro.n;
-        corr_set_ref_time(ro.time);
-        if (rtkReady && baseValid &&
-            fabs(gtime_diff(ro.time, baseObs.time)) < 0.5) {
-            solStat  = rtk_process(&rtk, &ro, &baseObs, gnss_nav());
-            solNs    = rtk.sol.ns;
-            solRatio = rtk.sol.ratio;
-            ecef2pos(rtk.sol.rr, solLLH);           /* ECEF→緯度経度高(lat,lon[rad],h[m]) */
-        }
+    /* rover の新エポックで: 週をcorrへ渡し、控えてマッチ試行 */
+    if (gnss_get_obs(&roLatest)) {
+        roN = roLatest.n; roValid = true;
+        corr_set_ref_time(roLatest.time);
+        try_rtk();
     }
 
     uint32_t now = millis();
