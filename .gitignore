@@ -35,3 +35,4 @@ gmon.out
 eval/test_msm
 eval/test_e2e
 eval/test_basegap
+eval/test_coast

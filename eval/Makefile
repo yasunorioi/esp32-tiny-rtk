@@ -41,3 +41,7 @@ clean:
 # 基準局遅延/欠測に対する base観測外挿層の試作ベンチ
 test_basegap: test_basegap.c $(IO) $(CORE)
 	$(CC) $(CFLAGS) -I../core -I../io test_basegap.c $(IO) $(CORE) $(LDLIBS) -o test_basegap
+
+# stage2: 長断時のrover単独coast(TDCP)試作
+test_coast: test_coast.c $(IO) $(CORE)
+	$(CC) $(CFLAGS) -I../core -I../io test_coast.c $(IO) $(CORE) $(LDLIBS) -o test_coast
