@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "rtk_types.h"      /* obs_t (core/。platformio の -I../core で解決) */
 
 /* bring-up 集計(1秒窓のカウンタ + 直近値) */
 typedef struct {
@@ -24,5 +25,9 @@ typedef struct {
 void gnss_begin(void);                              /* 受信機を設定(baud/生観測有効化) */
 void gnss_service(void);                            /* loopで呼ぶ: 受信バイトを処理 */
 void gnss_get_stat(gnss_stat_t *out, bool reset);   /* 集計取得(resetで窓カウンタをクリア) */
+
+/* 直近エポックの rover 観測を out にコピー。新規エポックがあれば 1(消費)、無ければ 0。
+ * RAWX 1本=1エポック。gnss_service() で復号済みの最新 obs_t を返す。 */
+int  gnss_get_obs(obs_t *out);
 
 #endif /* GNSS_H */

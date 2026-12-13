@@ -11,6 +11,7 @@
 #include <Arduino.h>
 #include "board.h"
 #include "gnss.h"
+#include "ubx_rawx.h"      /* RAWX → obs_t 復号 (io/。platformio の -I../io で解決) */
 
 static const uint32_t BAUD_DEF = 38400;    /* F9P UART1 既定 */
 static const uint32_t BAUD_HI  = 460800;   /* RAWX+NMEA が余裕で載る運用速度 */
@@ -54,8 +55,18 @@ static char nbuf[128]; static int nlen;
 static uint32_t cBytes=0,cRawx=0,cSfrbx=0,cNmea=0; static int lastMeas=0;
 static int8_t ackState=0; static char lastGGA[128]={0};
 
+/* RAWX payload バッファ+復号先。RAWX=16+32*numMeas(全系で~100meas→~3.3KB)。 */
+static uint8_t  pay[4096];
+static obs_t    g_obs;                /* 直近に復号した rover 観測(1エポック) */
+static bool     g_fresh = false;      /* 未消費の新エポックがあるか */
+static rawx_state_t g_rawx_st;        /* locktime 履歴(LLI スリップ判定) */
+
 static void onUbx(void) {
-    if (uCls==0x02 && uId==0x15) { cRawx++; lastMeas=numMeas; }       /* RXM-RAWX */
+    if (uCls==0x02 && uId==0x15) {                                    /* RXM-RAWX */
+        cRawx++; lastMeas=numMeas;
+        if (uLen <= sizeof(pay) && ubx_decode_rawx(pay, uLen, &g_obs, &g_rawx_st) >= 0)
+            g_fresh = true;                                           /* obs_t 更新 */
+    }
     else if (uCls==0x02 && uId==0x13) cSfrbx++;                        /* RXM-SFRBX */
     else if (uCls==0x05 && uId==0x01) ackState=1;                      /* ACK-ACK */
     else if (uCls==0x05 && uId==0x00) ackState=-1;                     /* ACK-NAK */
@@ -85,6 +96,7 @@ static void feed(uint8_t c) {
                 st = uLen ? P_PAY : P_CKA; break;
     case P_PAY:
         if (uCls==0x02 && uId==0x15 && uIdx==11) numMeas=c;   /* RAWX numMeas @off11 */
+        if (uIdx < sizeof(pay)) pay[uIdx]=c;                  /* payload をバッファ(復号用) */
         ckA+=c; ckB+=ckA;
         if (++uIdx>=uLen) st=P_CKA;
         break;
@@ -112,6 +124,13 @@ void gnss_begin(void) {
 
 void gnss_service(void) {
     while (Serial1.available()) feed((uint8_t)Serial1.read());
+}
+
+int gnss_get_obs(obs_t *out) {
+    if (!g_fresh) return 0;
+    *out = g_obs;
+    g_fresh = false;
+    return 1;
 }
 
 void gnss_get_stat(gnss_stat_t *o, bool reset) {

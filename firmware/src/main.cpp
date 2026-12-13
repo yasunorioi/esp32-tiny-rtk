@@ -24,15 +24,24 @@ void setup() {
 
 void loop() {
     static uint32_t tStat = 0;
+    static obs_t ro;                 /* 復号済み rover 観測(大きいので static) */
+    static int   roN = 0;            /* 直近エポックの衛星数 */
+    static double roP0 = 0, roL0 = 0; int roSat = 0;
     gnss_service();
     corr_service();
+
+    if (gnss_get_obs(&ro)) {         /* 新エポックを復号できたら要約を控える */
+        roN = ro.n;
+        if (ro.n > 0) { roSat = ro.data[0].sat; roP0 = ro.data[0].P[0]; roL0 = ro.data[0].L[0]; }
+    }
 
     uint32_t now = millis();
     if (now - tStat >= 1000) {
         gnss_stat_t g; gnss_get_stat(&g, true);
         corr_stat_t c; corr_get_stat(&c, true);
-        Serial.printf("[rover] %lu B/s  RAWX=%lu(meas %d)  SFRBX=%lu  NMEA=%lu  ACK=%s\n",
+        Serial.printf("[rover] %lu B/s  RAWX=%lu(meas %d)  obs=%dsat(sat%d P=%.1f L=%.1f)  SFRBX=%lu  NMEA=%lu  ACK=%s\n",
                       (unsigned long)g.bytes,(unsigned long)g.rawx,g.last_meas,
+                      roN, roSat, roP0, roL0,
                       (unsigned long)g.sfrbx,(unsigned long)g.nmea,
                       g.ack==1?"OK":g.ack==-1?"NAK":"-");
         Serial.printf("[base ] link=%s ip=%s  %lu B/s  RTCM=%lu(crcErr %lu)  ",
