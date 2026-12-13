@@ -37,3 +37,7 @@ clean:
 	rm -f eval_rtk diag_dd
 
 .PHONY: all clean
+
+# 基準局遅延/欠測に対する base観測外挿層の試作ベンチ
+test_basegap: test_basegap.c $(IO) $(CORE)
+	$(CC) $(CFLAGS) -I../core -I../io test_basegap.c $(IO) $(CORE) $(LDLIBS) -o test_basegap
